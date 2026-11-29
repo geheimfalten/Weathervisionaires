@@ -111,3 +111,13 @@ The browser self-test is at http://127.0.0.1:8777/selftest.html.
 Pro Zeitpunkt werden etwa 270 MB geladen. Danach gibt es eigene Komposite und eigene Wolkenhöhen für ganz Europa, auch für historische Termine.
 
 **Datenquellen und Lizenzen:** siehe [docs/DATA.md](docs/DATA.md). Die Quellenangaben stehen in der Fußzeile der App.
+
+## License
+
+The code in this repository is released under the **WTFPL** (Do What The Fuck You Want To Public License, v2). See [LICENSE](LICENSE). Use it however you please.
+
+Things the code licence does not cover:
+- **Weather and map data** loaded at runtime keeps its providers' terms: EUMETSAT, DWD, Open-Meteo (CC BY 4.0), Esri, NASA GIBS, EOX (CC BY-NC-SA) and OpenStreetMap. See [docs/DATA.md](docs/DATA.md) for attribution.
+- **The city list** `web/data/cities500k.json` comes from Natural Earth (public domain).
+- **The optional raw-data module** uses satpy, which is GPL-3.0. That matters only if you redistribute the app bundled together with satpy.
+- **Dependencies** keep their own (MIT/BSD/Apache) licences.
