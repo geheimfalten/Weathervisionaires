@@ -1,0 +1,127 @@
+# Project knowledge: Weathervisionaires
+
+These are the facts, decisions and pitfalls someone (human or AI) needs before changing this project. Everything here was learned while building it (Nov 2026). The README covers usage; this file covers *why* things are as they are.
+
+## 1. What it is
+
+- A local web app showing **observed** satellite clouds in 3D over Europe.
+- **Backend:** Python 3.12 / FastAPI (`weathervisionaires/`). It polls public data servers, processes the data and caches it under `data/`.
+- **Frontend:** plain ES modules (`web/`) with **CesiumJS 1.147.0** from jsDelivr. There is no Node.js, no bundler and no build step.
+- **Run:** `python -m weathervisionaires` on http://127.0.0.1:8777. Port 8765 is avoided because another local project uses it.
+
+## 2. Data sources: verified facts and traps
+
+### DWD cloud-top height (the core of the 3D view)
+
+- **Location:** `opendata.dwd.de/weather/satellite/clouds/CTH/`.
+  - `CTHin<YYYYMMDDHHMM>nEU.nc.bz2` comes from MTG every 10 min, about 1 MB, with about 20 min latency.
+  - Files without `nEU` come from Meteosat-10, every 15 min.
+  - About 48 h of history is kept on the server.
+- **No CORS** on opendata.dwd.de, so everything from DWD goes through the backend.
+- **Format:** NetCDF3 classic. Read it with `scipy.io.netcdf_file(BytesIO(bz2.decompress(raw)), mmap=False, maskandscale=False)`.
+- **Grid:** 933×1601, lat 35.02–62.98, lon −20–28, step 0.03°, stored **south-up** (we flip to north-up). The MSG variant has **934** rows. Always read the grid from the file.
+- **`opa` is not opacity.** It only contains 0 or 100, so it is a cloud mask. About 1 % of pixels are cloudy with CTH = 0 (height unknown); QC fills them.
+- **Inconsistent time units:** some files say `"seconds since 2026-11-29 13:00:00"` + 480 s, others `"seconds since 2026-11-29 13 "` + 47280 s (seconds since midnight). `decode/netcdf3.py: observation_time()` picks the reading that lands just after the nominal slot. The observation time is about 8 min after nominal because Europe is scanned late in the cycle.
+- **Units of `CTH`:** standard name `height_at_cloud_top`. Whether it is above sea level or above ground is not stated; we treat it as above sea level.
+
+### EUMETView WMS
+
+- **Endpoint:** `view.eumetsat.int/geoserver/wms`. It allows CORS, so the browser fetches tiles directly.
+- **Time extent:** use the per-layer GetCapabilities (`/geoserver/<ws>/<layer>/ows?...`, about 6 KB). The global capabilities document is 280 KB and slow.
+- **Silent nearest-slot answers:** a TIME between slots returns the nearest image with no warning, and a time past the end returns 502. Always check the extent first (`EumetView.available`).
+- **PNG GetMap is ~10× slower than JPEG** (measured 148 s vs 13 s for 1601×933). Use JPEG for opaque RGB layers; the backend does.
+- **Pixel alignment:** the WMS 1.3.0 EPSG:4326 bbox is **lat,lon order and must use cell edges** (`35.005,-20.015,62.995,28.015`), not cell centres.
+- **WCS rate limit:** 75 requests/h. The only numeric coverage is `mtg_fd__h40b`.
+- **Lightning:** `mtg_fd:li_afa` is a raster with a yellow → dark-red palette; intensity ≈ 1 − green/255.
+
+### DWD radar and storm cells
+
+- **Radar:** `radar/composite/rv/composite_rv_<YYYYMMDD_HHMM>.tar` holds 25 ODIM HDF5 members (`_000` analysis, `_005`…`_120` nowcast).
+  - **Each member carries its own valid time.** Do not add the lead time again (that was a bug once).
+  - Quantity `ACRR` is mm per 5 min. Grid: polar stereographic 1100×1200 at 1 km; projdef and UL corner are in `/where`.
+- **Storm cells:** `radar/konrad3d/KONRAD3D_<t>.xml` every 5 min.
+  - Each cell is a `<feature>` element. Missing values are `-1000000000`.
+  - In winter the files usually contain no cells. Files of about 21 KB are the ones with cells.
+- **NWP feed migration:** DWD is moving its NWP feed to `weather/nwp/v1/m/...`. The legacy ICON paths still worked on 29 Nov 2026. We deliberately use **Open-Meteo** for model data instead.
+
+### Open-Meteo
+
+- Requests can list several locations, comma-separated; the answer is a JSON list. We batch 100 per request.
+- The free tier allows < 10 000 calls/day, and each location counts.
+- The default model is `ecmwf_ifs025`. Its ICON models moved to native grids on 30 Nov 2026.
+- Use `start_hour`/`end_hour` for a specific time. Dates older than about 60 days go to `historical-forecast-api.open-meteo.com`. Older runs can lack a level (e.g. 150 hPa = NaN); `temperature_profiles()` drops incomplete levels.
+
+### EUMETSAT Data Store (optional raw L1C)
+
+- **Collection:** `EO:EUM:DAT:0662` (FCI L1C FDHSI), about **1.0 GB per 10-min cycle**, split into 40 body chunks plus trailer chunk 41.
+- **Chunk files:** names end with `_<chunk 4 digits>.nc`. Chunks run south (1) to north (40). Europe 30–72° N = chunks 30–40, about 270 MB.
+- **Reading:** `import hdf5plugin` (FCIDECOMP filter) before satpy's `fci_l1c_nc` reader.
+- **Verified APIs:** eumdac 4.0: `AccessToken`, `DataStore`, `Product.entries`, `Product.open(entry=…)`, `Product.sensing_start`. satpy 0.60 FCI composites: `true_color`, `natural_color`, `airmass`, `geo_color`, …
+- **Never run end-to-end** against real data (no key during development). The chunk math, BT→height inversion and frame builder are unit-tested.
+
+### Keyless globe basics (CORS ok)
+
+- Esri `WorldElevation3D/Terrain3D` ImageServer: default terrain.
+- AWS terrarium tiles: open fallback.
+- NASA GIBS Blue Marble (EPSG:3857, max level 8).
+- EOX s2cloudless-2024 (CC BY-NC-SA).
+
+## 3. Processing decisions
+
+- **Parallax correction** (`process/parallax.py`):
+  - The satellite sees cloud tops displaced away from the sub-satellite point. We move each cloud back along the line of sight: C = P + (h/sin ε)·u, refined twice. The satellite sits at 0° E, r = 42 164 160 m.
+  - The shift is linear in h, so a per-pixel shift per metre is cached (`lru_cache`, about 3 s the first time).
+  - Forward splat where the highest cloud wins, then a 2-pass hole fill.
+  - Reference values, checked in the tests: 51° N 10° E at 10 km → 16.7 km (16.25 S, 3.67 W); 60° N 0° E → 24.6 km.
+- **Cloud base** (`process/cloudbase.py`): a heuristic, because the satellite only sees tops. It uses top-height classes, 5×5 roughness for convection, precipitation, and base ≥ ground + 100 m.
+- **Texture encoding:** `field.png` is RGB8, north-up, R = top/60 m, G = cover, B = base/60 m, with no gamma/ICC chunks.
+  - Clear pixels inherit the nearest cloud top (≤ 12 px), so the relief mesh edges don't collapse to the ground.
+  - The cover channel decides visibility.
+- **`arrays.npz`:** stores full-resolution values for the probe. The parallax source map is stored as int8 row/col offsets (`pack_src_index`) to keep frames small (about 9 MB per cloud frame in total).
+
+## 4. Rendering decisions (CesiumJS 1.147)
+
+- **Loading Cesium:** import map `"cesium"` → `cdn.jsdelivr.net/npm/cesium@1.147.0/Build/Cesium/index.js` (ES module), with `window.CESIUM_BASE_URL` set before it. **Pin the version.** The code uses private APIs.
+- **Private API, all in `web/js/gpu.js`:** `Cesium.Texture` and `Sampler` from decoded images, with `flipY: true` so v = 0 is south.
+- **Relief mode:**
+  - A static grid `Geometry` (every 4th cell, DOUBLE positions) drawn by a `Primitive` with `asynchronous: false`.
+  - A custom `Appearance` whose vertex shader samples the field texture to displace vertices.
+  - Uniforms live in `appearance.uniforms` and are mutated in place, so time steps never rebuild geometry.
+- **Volumetric mode:** a `PostProcessStageComposite` (`inputPreviousStageTexture: false`) with two stages.
+  - **March stage, at `textureScale` = resolution scale.**
+    - Depth: use `czm_windowToEyeCoordinates(uv * czm_viewport.zw + czm_viewport.xy, rawDepth)`, then `xyz / w`. **`czm_screenToEyeCoordinates(vec2, float)` does not exist.**
+    - Validated with debug mode 1 (depth bands).
+    - Rays intersect ellipsoid-scaled shells. A sphere would be about 5 km off.
+    - Jitter is white noise, because interleaved-gradient noise produced diagonal stripes.
+    - Steps are adaptive: 0.5× near the cloud layer and 1.6× in empty air. The shell top comes from the frame's `top_max` from the catalog; the full 15.3 km gave too long rays and speckle.
+  - **Composite stage:**
+    - Stage outputs are NEAREST-sampled, so it does a 4×4 Gaussian-weighted upsample with `texelFetch`.
+    - Then `cloud + scene·(1 − α)`.
+  - **Shader errors stop Cesium's render loop.** `viewer.js` uses `showRenderLoopErrors: false` plus a `renderError` listener. It switches to relief mode, shows a status message and restarts the loop.
+- **Exaggeration:** one factor drives `scene.verticalExaggeration` (terrain) and all our heights (clouds, cells, lightning, wind, city labels).
+- **No double clouds:** in 3D modes the ground shows a cloud-free base map. The satellite image only colours the clouds.
+
+## 5. Operational notes
+
+- Each poller task runs in its own thread (`poller.py: tasks()`). A slow source (EUMETView imagery took minutes as PNG) never blocks the others. `/api/health` shows per-task status and errors.
+- **Windows:**
+  - Files that are open can't be replaced or deleted, so `store.write_atomic` retries `os.replace` and pruning skips `PermissionError`.
+  - Frame ids avoid colons: `20261129T1150Z`.
+- **Browser caching:** static files are served with `Cache-Control: no-cache` so edited JS is picked up. A stale `glsl.js` once hid a fix.
+- **localStorage persistence:** settings persist in localStorage, so a forced fallback (e.g. `cloudMode = relief` after a render error) also persists. Use the "Reset all settings" button or `localStorage.clear()`.
+- **Hidden browser pane:** an embedded or hidden browser pane is throttled to about 1 fps, so measure FPS only in a visible window.
+
+## 6. Testing
+
+- `python -m pytest`: 36 offline tests with synthetic NetCDF/HDF5/XML and fake HTTP sessions.
+- `python -m pytest -m live`: real DWD and EUMETView servers.
+- `/selftest.html`: browser tests for terrarium decoding, frame bracketing and wind time lookup.
+- **Debug handle:** `window.__wv` (`ready`, `errors`, `viewer.errors`, `fields`, `volume`, `measureFps(ms)`, `gl`). `?test=1` keeps the drawing buffer for screenshots.
+
+## 7. Open ends / ideas
+
+- Run the raw L1C job once with real credentials and check satpy output orientation, and the bias against DWD heights.
+- CTH datum (MSL vs AGL): check low stratus against the Alps.
+- 3D radar volume from `radar/sites/sweep_vol_z` (17 sites, ODIM): deferred by the user until the core is stable.
+- MTG-I2 rapid scan (2.5 min over Europe), once operational.
+- Temporal reprojection (TAA) for the volumetric pass would allow fewer steps.

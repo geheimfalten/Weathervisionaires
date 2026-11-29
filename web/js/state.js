@@ -1,0 +1,87 @@
+// Observable settings store, persisted in localStorage (per browser).
+const KEY = "weathervisionaires.settings.v1";
+
+export const DEFAULTS = {
+  lang: (navigator.language || "de").toLowerCase().startsWith("de") ? "de" : "en",
+  cloudMode: "volume",          // off | relief | volume
+  exaggeration: 8,
+  density: 1.0,
+  coverThreshold: 0.35,
+  parallax: true,
+  cloudColor: "lit",            // lit | height | satellite | infra
+  noise: 0.6,
+  reliefAlpha: 0.92,
+  imagery2d: "off",             // off | geocolour | truecolour | ...
+  imageryOpacity: 0.85,
+  product: "mtg",
+  radar: true,
+  radarOpacity: 0.8,
+  rainShafts: true,
+  nowcast: true,
+  lightning: true,
+  cells: true,
+  cellLabels: true,
+  wind: false,
+  windLevel: "500hPa",
+  windLines: 1400,
+  windSpeed: 1.0,
+  terrain: "esri",              // esri | terrarium | none
+  basemap: "bluemarble",
+  borders: true,
+  cities: true,
+  atmosphere: true,
+  lighting: "sun",              // sun | day
+  quality: "medium",
+  resScale: 0.5,
+  steps: 96,
+  lightSteps: 0,
+  showFps: false,
+  heightUnit: "m",              // m | ft
+  speedUnit: "kmh",             // kmh | ms | kt
+  tempUnit: "c",
+  windowHours: 12,
+  playSpeed: 30,                // data minutes per second
+  live: true,
+  debug: 0,
+};
+
+function load() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    return raw ? { ...DEFAULTS, ...JSON.parse(raw) } : { ...DEFAULTS };
+  } catch {
+    return { ...DEFAULTS };
+  }
+}
+
+class Store {
+  constructor() {
+    this.v = load();
+    this.listeners = new Map();
+  }
+  get(k) { return this.v[k]; }
+  set(k, val) {
+    if (this.v[k] === val) return;
+    this.v[k] = val;
+    this.save();
+    for (const fn of this.listeners.get(k) || []) fn(val, k);
+    for (const fn of this.listeners.get("*") || []) fn(val, k);
+  }
+  patch(obj) { for (const [k, v] of Object.entries(obj)) this.set(k, v); }
+  on(keys, fn) {
+    for (const k of [].concat(keys)) {
+      if (!this.listeners.has(k)) this.listeners.set(k, []);
+      this.listeners.get(k).push(fn);
+    }
+  }
+  save() {
+    try { localStorage.setItem(KEY, JSON.stringify(this.v)); } catch { /* storage unavailable */ }
+  }
+  reset() {
+    this.v = { ...DEFAULTS, lang: this.v.lang };
+    this.save();
+    location.reload();
+  }
+}
+
+export const settings = new Store();

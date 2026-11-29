@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Weathervisionaires self-test</title>
+  <style>body{font:14px system-ui;background:#10161f;color:#e8eef6;margin:24px} .ok{color:#6cf0a5} .bad{color:#ff6b6b}</style>
+  <script type="importmap">{"imports": {"cesium": "https://cdn.jsdelivr.net/npm/cesium@1.147.0/Build/Cesium/index.js"}}</script>
+</head>
+<body>
+<h1>Self-test (pure JS functions)</h1>
+<ul id="out"></ul>
+<script type="module">
+  window.CESIUM_BASE_URL = "https://cdn.jsdelivr.net/npm/cesium@1.147.0/Build/Cesium/";
+  const { decodeTerrarium } = await import("./js/terrain.js");
+  const { nearestIndex } = await import("./js/layers/wind.js");
+  const { TextureTrack } = await import("./js/frames.js");
+  const results = [];
+  const check = (name, cond) => { results.push({ name, ok: !!cond }); };
+
+  // terrarium: R*256 + G + B/256 - 32768 ; 1000 m = 33768 -> R=131, G=232, B=0
+  const px = new Uint8ClampedArray(2 * 2 * 4);
+  for (let i = 0; i < 4; i++) px.set([131, 232, 0, 255], i * 4);
+  const h = decodeTerrarium(px, 2, 2, 3);
+  check("terrarium decode 1000 m", Math.abs(h[4] - 1000) < 1e-6);
+  px.set([0, 0, 0, 255], 0);
+  check("terrarium clamps bathymetry to 0", decodeTerrarium(px, 2, 2, 2)[0] === 0);
+
+  check("wind nearest time index", nearestIndex(["2026-11-29T12:00Z", "2026-11-29T13:00Z"], Date.parse("2026-11-29T12:40Z")) === 1);
+
+  const tr = new TextureTrack({ isDestroyed: () => false }, { maxGapMin: 25 });
+  tr.setFrames([{ fid: "a", t: 0 }, { fid: "b", t: 600000 }, { fid: "c", t: 3600000 }], (f) => f);
+  const br = tr.bracket(300000);
+  check("bracket mid-way mix 0.5", br.a === 0 && br.b === 1 && Math.abs(br.mix - 0.5) < 1e-9);
+  check("no blend across a data gap", tr.bracket(1200000).b === -1);
+  check("outside data returns null", tr.bracket(3600000 + 26 * 60000) === null);
+
+  document.getElementById("out").innerHTML = results.map((r) => `<li class="${r.ok ? "ok" : "bad"}">${r.ok ? "✔" : "✘"} ${r.name}</li>`).join("");
+  window.__selftest = { passed: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).map((r) => r.name) };
+</script>
+</body>
+</html>

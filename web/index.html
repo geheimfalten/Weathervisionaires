@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Weathervisionaires</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23123'/%3E%3Cpath d='M6 20c2-5 7-6 10-4 2-4 8-4 10 1 3 0 3 5-1 5H8c-3 0-3-2-2-2z' fill='%23eef'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.147.0/Build/Cesium/Widgets/widgets.css">
+  <link rel="stylesheet" href="css/app.css">
+  <script>window.CESIUM_BASE_URL = "https://cdn.jsdelivr.net/npm/cesium@1.147.0/Build/Cesium/";</script>
+  <script type="importmap">{"imports": {"cesium": "https://cdn.jsdelivr.net/npm/cesium@1.147.0/Build/Cesium/index.js"}}</script>
+</head>
+<body>
+  <div id="globe"></div>
+
+  <header id="topbar">
+    <div class="brand"><span class="logo"></span><span>Weathervisionaires</span><small data-i18n="tagline"></small></div>
+    <div class="top-right">
+      <span id="status-age" class="chip" data-i18n-title="status.age_title"></span>
+      <span id="status-fps" class="chip hidden"></span>
+      <span id="status-warn" class="chip warn hidden"></span>
+      <button id="btn-lang" class="chip btn" title="Sprache / Language">DE</button>
+      <button id="btn-panel" class="chip btn" data-i18n="ui.settings"></button>
+    </div>
+  </header>
+
+  <aside id="panel" class="open" aria-label="Settings"></aside>
+
+  <section id="probe" class="hidden" aria-live="polite"></section>
+  <section id="legend"></section>
+
+  <footer id="timebar">
+    <button id="tl-play" class="tl-btn" aria-label="Play">▶</button>
+    <button id="tl-live" class="tl-btn live" data-i18n="time.live"></button>
+    <div id="tl-track">
+      <div id="tl-ticks"></div>
+      <div id="tl-now-mark"></div>
+      <input id="tl-slider" type="range" min="0" max="1000" value="1000" step="1" aria-label="Time">
+    </div>
+    <div id="tl-label"><strong id="tl-time">--:--</strong><span id="tl-utc"></span><span id="tl-kind"></span></div>
+  </footer>
+  <div id="attribution"></div>
+  <div id="loading"><div class="spinner"></div><span data-i18n="ui.loading"></span></div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

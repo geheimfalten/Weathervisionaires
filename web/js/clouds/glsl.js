@@ -1,0 +1,281 @@
+// GLSL sources (GLSL ES 3.00; Cesium adds #version, czm_* built-ins and LOG_DEPTH).
+
+export const COMMON = /* glsl */ `
+const float WV_SCALE = 15300.0;           // metres per unit of the 8-bit height channels
+vec3 wvHeightRamp(float km) {             // colour by cloud-top height
+  vec3 c0 = vec3(0.55, 0.85, 0.55), c1 = vec3(0.95, 0.95, 0.55), c2 = vec3(0.98, 0.65, 0.35);
+  vec3 c3 = vec3(0.85, 0.40, 0.85), c4 = vec3(0.95, 0.95, 1.00);
+  float x = clamp(km / 13.0, 0.0, 1.0) * 4.0;
+  if (x < 1.0) return mix(c0, c1, x);
+  if (x < 2.0) return mix(c1, c2, x - 1.0);
+  if (x < 3.0) return mix(c2, c3, x - 2.0);
+  return mix(c3, c4, x - 3.0);
+}
+vec3 wvInfraRamp(float km) {              // IR-enhancement look: grey low clouds, colours for cold tops
+  float g = clamp(0.35 + km / 9.0, 0.0, 1.0);
+  vec3 c = vec3(g);
+  if (km > 7.0) c = mix(vec3(0.2, 0.6, 1.0), vec3(0.1, 0.9, 0.3), clamp((km - 7.0) / 2.0, 0.0, 1.0));
+  if (km > 9.0) c = mix(vec3(0.1, 0.9, 0.3), vec3(1.0, 0.9, 0.1), clamp((km - 9.0) / 1.5, 0.0, 1.0));
+  if (km > 10.5) c = mix(vec3(1.0, 0.9, 0.1), vec3(1.0, 0.15, 0.1), clamp((km - 10.5) / 1.5, 0.0, 1.0));
+  if (km > 12.0) c = mix(vec3(1.0, 0.15, 0.1), vec3(1.0, 1.0, 1.0), clamp((km - 12.0) / 1.5, 0.0, 1.0));
+  return c;
+}
+`;
+
+export const RELIEF_VS = /* glsl */ `
+in vec3 position3DHigh;
+in vec3 position3DLow;
+in vec3 normal;
+in vec2 st;
+in float batchId;
+uniform sampler2D u_fieldA;
+uniform sampler2D u_fieldB;
+uniform float u_mix;
+uniform float u_exag;
+out vec2 v_st;
+out vec3 v_posEC;
+out float v_topKm;
+void main() {
+  vec4 p = czm_computePosition();
+  float top = mix(texture(u_fieldA, st).r, texture(u_fieldB, st).r, u_mix) * 15300.0;
+  p.xyz += normal * (top * u_exag + 40.0);
+  v_st = st;
+  v_topKm = top / 1000.0;
+  v_posEC = (czm_modelViewRelativeToEye * p).xyz;
+  gl_Position = czm_modelViewProjectionRelativeToEye * p;
+}
+`;
+
+export const RELIEF_FS = COMMON + /* glsl */ `
+in vec2 v_st;
+in vec3 v_posEC;
+in float v_topKm;
+uniform sampler2D u_fieldA;
+uniform sampler2D u_fieldB;
+uniform sampler2D u_colA;
+uniform sampler2D u_colB;
+uniform float u_mix;
+uniform float u_alpha;
+uniform float u_threshold;
+uniform float u_hasColor;
+uniform int u_colorMode;
+void main() {
+  vec3 f = mix(texture(u_fieldA, v_st).rgb, texture(u_fieldB, v_st).rgb, u_mix);
+  if (f.g < u_threshold) discard;
+  vec3 n = normalize(cross(dFdx(v_posEC), dFdy(v_posEC)));
+  if (dot(n, v_posEC) > 0.0) n = -n;
+  float lam = 0.38 + 0.62 * max(dot(n, czm_lightDirectionEC), 0.0);
+  float topKm = f.r * WV_SCALE / 1000.0;
+  vec3 col = vec3(0.96);
+  if (u_colorMode == 1) col = wvHeightRamp(topKm);
+  else if (u_colorMode == 3) col = wvInfraRamp(topKm);
+  else if (u_colorMode == 2 && u_hasColor > 0.5) {
+    col = mix(texture(u_colA, v_st).rgb, texture(u_colB, v_st).rgb, u_mix);
+    lam = 0.55 + 0.45 * lam;
+  }
+  float a = u_alpha * smoothstep(u_threshold, min(u_threshold + 0.25, 1.0), f.g);
+  out_FragColor = vec4(col * lam, a);
+}
+`;
+
+export const MARCH_FS = COMMON + /* glsl */ `
+uniform sampler2D depthTexture;
+uniform sampler2D u_fieldA;
+uniform sampler2D u_fieldB;
+uniform sampler2D u_colA;
+uniform sampler2D u_colB;
+uniform sampler2D u_rain;
+uniform float u_mix;
+uniform float u_exag;
+uniform float u_density;
+uniform float u_hTop;
+uniform float u_threshold;
+uniform float u_noise;
+uniform float u_time;
+uniform float u_rainOn;
+uniform float u_hasColor;
+uniform vec4 u_domain;      // west, south, east, north (radians, cell edges)
+uniform vec4 u_rainDomain;
+uniform int u_steps;
+uniform int u_lightSteps;
+uniform int u_colorMode;
+uniform int u_debug;
+in vec2 v_textureCoordinates;
+
+const float A_WGS = 6378137.0;
+const float E2_WGS = 0.00669437999014;
+
+vec2 shell(vec3 o, vec3 d, float h) {
+  vec3 so = o * czm_ellipsoidInverseRadii, sd = d * czm_ellipsoidInverseRadii;
+  float r = 1.0 + h / A_WGS;
+  float a = dot(sd, sd), b = dot(so, sd), c = dot(so, so) - r * r;
+  float disc = b * b - a * c;
+  if (disc < 0.0) return vec2(1e30, -1e30);
+  float s = sqrt(disc);
+  return vec2(-b - s, -b + s) / a;
+}
+float heightOf(vec3 p) { return length(p) - 1.0 / length(normalize(p) * czm_ellipsoidInverseRadii); }
+vec2 lonLat(vec3 p) { return vec2(atan(p.y, p.x), atan(p.z, (1.0 - E2_WGS) * length(p.xy))); }
+
+float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float vnoise(vec3 x) {
+  vec3 i = floor(x), f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
+}
+float fbm(vec3 p) { return 0.62 * vnoise(p) + 0.38 * vnoise(p * 2.7 + 3.1); }
+
+// field: x = top (m), y = base (m), z = cover, w = 1 inside domain
+vec4 field(vec2 ll, out vec2 st) {
+  st = (ll - u_domain.xy) / (u_domain.zw - u_domain.xy);
+  if (any(lessThan(st, vec2(0.0))) || any(greaterThan(st, vec2(1.0)))) return vec4(0.0);
+  vec3 f = mix(texture(u_fieldA, st).rgb, texture(u_fieldB, st).rgb, u_mix);
+  return vec4(f.r * WV_SCALE, f.b * WV_SCALE, f.g, 1.0);
+}
+float rainRate(vec2 ll) {
+  vec2 st = (ll - u_rainDomain.xy) / (u_rainDomain.zw - u_rainDomain.xy);
+  if (any(lessThan(st, vec2(0.0))) || any(greaterThan(st, vec2(1.0)))) return 0.0;
+  return exp2(texture(u_rain, st).r * 255.0 / 38.0) - 1.0;
+}
+float hg(float c, float g) { float g2 = g * g; return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * c, 1.5); }
+
+float cloudSigma(vec3 p, float h, vec4 f) {
+  if (f.w < 0.5 || f.z < u_threshold || h < f.y || h > f.x) return 0.0;
+  float hf = (h - f.y) / max(f.x - f.y, 150.0);
+  float prof = smoothstep(0.0, 0.12, hf) * (1.0 - smoothstep(0.75, 1.0, hf));
+  float cov = smoothstep(u_threshold, min(u_threshold + 0.35, 1.0), f.z);
+  float d = cov * prof;
+  if (u_noise > 0.0) {
+    float n = fbm(p * 1.6e-4 + vec3(u_time * 0.02, 0.0, 0.0));
+    d = clamp(d - u_noise * (1.0 - n) * 0.85 + u_noise * 0.15, 0.0, 1.0);
+  }
+  // thin high cloud (cirrus) is less dense than low/mid cloud
+  return d * u_density * 2.2e-3 * mix(4.0, 0.8, smoothstep(6500.0, 9000.0, f.y));
+}
+
+void main() {
+  vec2 uv = v_textureCoordinates;
+  vec4 nEC = czm_inverseProjection * vec4(uv * 2.0 - 1.0, -1.0, 1.0);
+  vec3 rd = normalize((czm_inverseView * vec4(normalize(nEC.xyz / nEC.w), 0.0)).xyz);
+  vec3 ro = czm_viewerPositionWC;
+  float raw = texture(depthTexture, uv).r;
+  float tScene = 1e30;
+  if (raw < 1.0) {
+    vec4 ec = czm_windowToEyeCoordinates(uv * czm_viewport.zw + czm_viewport.xy, raw);
+    tScene = length(ec.xyz / ec.w);
+  }
+
+  if (u_debug == 1) {
+    float band = fract(tScene / 50000.0);
+    out_FragColor = raw < 1.0 ? vec4(band * 0.6, 0.2, 0.6 - band * 0.6, 0.6) : vec4(0.0);
+    return;
+  }
+
+  vec2 to = shell(ro, rd, u_hTop);
+  vec2 ti = shell(ro, rd, -1500.0);
+  float t0 = max(to.x, 0.0), t1 = min(to.y, tScene);
+  if (ti.x > 0.0 && ti.x < ti.y) t1 = min(t1, ti.x);
+  if (t1 <= t0) { out_FragColor = vec4(0.0); return; }
+
+  float dt0 = (t1 - t0) / float(u_steps);
+  float dt = dt0;
+  // white-noise start offset per pixel (no diagonal structure; the composite pass filters it)
+  float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+  float t = t0 + dt * jitter;
+  vec3 sun = czm_lightDirectionWC;
+  float cs = dot(rd, sun);
+  float ph = mix(hg(cs, 0.6), hg(cs, -0.25), 0.35) * 0.55;
+  vec3 L = vec3(0.0);
+  float T = 1.0;
+  float invE2 = 1.0 - 1.0 / (u_exag * u_exag);
+
+  for (int i = 0; i < 600; i++) {
+    if (i >= u_steps * 2 || T < 0.01 || t > t1) break;
+    vec3 p = ro + rd * t;
+    vec3 up = normalize(p);
+    float h = heightOf(p) / u_exag;
+    vec2 ll = lonLat(p);
+    vec2 st;
+    vec4 f = field(ll, st);
+    float sig = cloudSigma(p, h, f);
+    vec3 albedo = vec3(1.0);
+    float topKm = f.x / 1000.0;
+    if (u_colorMode == 1) albedo = wvHeightRamp(topKm);
+    else if (u_colorMode == 3) albedo = wvInfraRamp(topKm);
+    else if (u_colorMode == 2 && u_hasColor > 0.5) albedo = mix(texture(u_colA, st).rgb, texture(u_colB, st).rgb, u_mix) * 1.15;
+    vec3 rainCol = vec3(0.0);
+    if (u_rainOn > 0.5 && f.w > 0.5 && h < f.y && h > -200.0) {
+      float rr = rainRate(ll);
+      if (rr > 0.15) {
+        float streak = 0.55 + 0.45 * vnoise(vec3(p.xy * 4e-4, (h + u_time * 6000.0) * 1e-3));
+        float rs = clamp(rr / 20.0, 0.02, 1.0) * 2.5e-4 * streak * u_density;
+        sig += rs;
+        rainCol = vec3(0.55, 0.62, 0.72) * rs;
+      }
+    }
+    if (sig > 0.0) {
+      float vz = dot(rd, up);
+      float ds = dt * sqrt(max(1.0 - vz * vz * invE2, 1e-4));    // true (unexaggerated) path length
+      float mu = dot(up, sun);
+      float Ts;
+      if (u_lightSteps > 0) {
+        float od = 0.0;
+        float lstep = 600.0;
+        for (int k = 1; k <= 6; k++) {
+          if (k > u_lightSteps) break;
+          vec3 q = p + sun * lstep * float(k) * u_exag;
+          vec2 sq;
+          vec4 fq = field(lonLat(q), sq);
+          od += cloudSigma(q, heightOf(q) / u_exag, fq) * lstep;
+        }
+        Ts = exp(-od * 1.5);
+      } else {
+        Ts = exp(-sig * max(f.x - h, 0.0) / max(mu, 0.08));   // column shadow toward the light
+      }
+      Ts *= smoothstep(-0.06, 0.12, mu);
+      float powder = 1.0 - exp(-sig * 900.0);
+      vec3 S = czm_lightColor * Ts * ph * (0.5 + 0.5 * powder) * 2.2
+             + vec3(0.32, 0.37, 0.45) * (0.18 + 0.82 * max(mu, 0.0)) * (0.6 + 0.4 * (h - f.y) / max(f.x - f.y, 1.0));
+      float Tr = exp(-sig * ds);
+      vec3 col = S * albedo;
+      if (rainCol.r > 0.0) col = mix(col, rainCol / max(sig, 1e-9), clamp(rainCol.r / max(sig, 1e-9), 0.0, 1.0));
+      L += T * col * (1.0 - Tr);
+      T *= Tr;
+    }
+    // adaptive step: fine inside or near the cloud layer, coarse in empty air
+    bool near = f.w > 0.5 && f.z > 0.02 && h > f.y - 1500.0 && h < f.x + 1500.0;
+    float next = near ? dt0 * 0.5 : dt0 * 1.6;
+    t += next;
+    dt = next;   // segment length represented by the next sample
+  }
+  out_FragColor = vec4(L, 1.0 - T);
+}
+`;
+
+export const COMPOSITE_FS = /* glsl */ `
+uniform sampler2D colorTexture;
+uniform sampler2D u_clouds;
+in vec2 v_textureCoordinates;
+void main() {
+  vec4 scene = texture(colorTexture, v_textureCoordinates);
+  ivec2 sz = textureSize(u_clouds, 0);
+  vec2 p = v_textureCoordinates * vec2(sz) - 0.5;
+  ivec2 i0 = ivec2(floor(p));
+  vec2 f = fract(p);
+  ivec2 mx = sz - 1;
+  // bilinear upsample of a 3x3 Gaussian-filtered neighbourhood: removes ray-march jitter grain
+  vec4 acc = vec4(0.0);
+  float wsum = 0.0;
+  for (int y = -1; y <= 2; y++) {
+    for (int x = -1; x <= 2; x++) {
+      vec2 dd = vec2(float(x), float(y)) - f;
+      float w = exp(-dot(dd, dd) / 1.1);
+      acc += w * texelFetch(u_clouds, clamp(i0 + ivec2(x, y), ivec2(0), mx), 0);
+      wsum += w;
+    }
+  }
+  vec4 cl = acc / wsum;
+  out_FragColor = vec4(cl.rgb + scene.rgb * (1.0 - cl.a), 1.0);
+}
+`;

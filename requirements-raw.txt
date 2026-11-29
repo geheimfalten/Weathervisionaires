@@ -1,0 +1,13 @@
+# Optional: EUMETSAT Level-1C raw pipeline (needs a free EUMETSAT Data Store account)
+-r requirements.txt
+eumdac>=3.0
+satpy>=0.55
+pyresample>=1.30
+pykdtree>=1.3
+netCDF4>=1.7
+h5netcdf>=1.3
+hdf5plugin>=4.4
+pyspectral>=0.13
+dask[array]>=2024.1
+xarray>=2024.1
+trollimage>=1.20
