@@ -75,5 +75,18 @@ def value_png(rate: np.ndarray) -> bytes:
     return png_bytes(Image.fromarray(encode_rate(rate), mode="L"))
 
 
+def on_grid(value_png: bytes, target: Grid, source: Grid = RADAR_GRID) -> np.ndarray:
+    """Rain rate (mm/h) from a stored value.png resampled (nearest) onto another lat/lon grid; NaN outside."""
+    import io as _io
+    v = np.asarray(Image.open(_io.BytesIO(value_png)).convert("L"))
+    lat, lon = target.mesh()
+    rows = np.floor((source.north - lat) / source.dlat).astype(np.int64)
+    cols = np.floor((lon - source.west) / source.dlon).astype(np.int64)
+    ok = (rows >= 0) & (rows < source.ny) & (cols >= 0) & (cols < source.nx)
+    out = np.full(lat.shape, np.nan, np.float32)
+    out[ok] = decode_rate(v[rows[ok], cols[ok]])
+    return out
+
+
 def legend() -> list[dict]:
     return [{"value": s[0], "rgba": list(s[1])} for s in _STOPS]

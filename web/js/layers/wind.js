@@ -44,13 +44,15 @@ export class Wind {
 
   async setField(wind, level, timeMs, count, exag) {
     if (!wind) return;
-    const idx = nearestIndex(wind.times, timeMs);
-    const key = `${wind.fid}|${level}|${idx}|${count}|${exag}`;
+    // linear interpolation between the two model hours around timeMs (in steps of 1/6 h)
+    const { i0, i1, f } = hourBracket(wind.times, timeMs);
+    const key = `${wind.fid}|${level}|${i0}|${i1}|${f.toFixed(2)}|${count}|${exag}`;
     if (key === this.key) return;
     this.key = key;
     const id = ++this.req;
-    const field = await api.wind(wind.fid, level, idx);
+    const [a, b] = await Promise.all([api.wind(wind.fid, level, i0), i1 !== i0 ? api.wind(wind.fid, level, i1) : null]);
     if (id !== this.req) return;
+    const field = b ? { ...a, u: lerpGrid(a.u, b.u, f), v: lerpGrid(a.v, b.v, f) } : a;
     this.exag = exag;
     this.height = Math.max(field.height_m, 150);
     this.worker.postMessage({ id, field, count });
@@ -75,6 +77,17 @@ export class Wind {
 
   static legend() { return BINS; }
 }
+
+export function hourBracket(isoTimes, tMs) {
+  const ts = isoTimes.map((s) => Date.parse(s));
+  if (tMs <= ts[0]) return { i0: 0, i1: 0, f: 0 };
+  for (let i = 0; i < ts.length - 1; i++) {
+    if (tMs < ts[i + 1]) return { i0: i, i1: i + 1, f: Math.round(((tMs - ts[i]) / (ts[i + 1] - ts[i])) * 6) / 6 };
+  }
+  return { i0: ts.length - 1, i1: ts.length - 1, f: 0 };
+}
+
+const lerpGrid = (a, b, f) => a.map((row, j) => row.map((v, i) => v + (b[j][i] - v) * f));
 
 export function nearestIndex(isoTimes, tMs) {
   let best = 0, bd = Infinity;

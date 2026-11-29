@@ -2,25 +2,21 @@
 import * as Cesium from "cesium";
 import { api, loadImage } from "./api.js";
 import { Relief } from "./clouds/relief.js";
-import { Volume } from "./clouds/volume.js";
+import { MAX_ACCUM, Volume } from "./clouds/volume.js";
 import { ATTRIBUTION, CAMERA_PRESETS, IMAGERY, QUALITY } from "./config.js";
-import { addOverlays, ImageDrape, SatelliteDrape } from "./drape.js";
-import { TextureTrack, toMs } from "./frames.js";
+import { addOverlays, drapeState, ImageDrape, SatelliteDrape } from "./drape.js";
+import { pendingUploads, pumpUploads, TextureTrack, toMs } from "./frames.js";
 import { applyDom, loadLanguages, onLanguage, t } from "./i18n.js";
 import { Cells } from "./layers/cells.js";
+import { Cities } from "./layers/cities.js";
 import { Lightning } from "./layers/lightning.js";
 import { Wind } from "./layers/wind.js";
 import { settings } from "./state.js";
 import { setTerrain } from "./terrain.js";
 import { Timeline } from "./timeline.js";
-import { Panel } from "./ui/panel.js";
-import { fmtHeight, Legend, Probe, Status } from "./ui/widgets.js";
+import { coach, renderHelp, Shell } from "./ui/shell.js";
+import { distanceKm, fmtHeight, Hud, Legend, Probes, Status } from "./ui/widgets.js";
 import { createViewer, flyTo, fpsMeter, makeBaseLayer, webglInfo } from "./viewer.js";
-
-const EN_NAMES = { München: "Munich", Köln: "Cologne", Wien: "Vienna", Genf: "Geneva", Brüssel: "Brussels", Luxemburg: "Luxembourg",
-  Kopenhagen: "Copenhagen", Göteborg: "Gothenburg", Warschau: "Warsaw", Krakau: "Kraków", Danzig: "Gdańsk", Prag: "Prague",
-  Brünn: "Brno", Belgrad: "Belgrade", Bukarest: "Bucharest", Athen: "Athens", Kiew: "Kyiv", Rom: "Rome", Mailand: "Milan",
-  Venedig: "Venice", Neapel: "Naples", Lissabon: "Lisbon", Algier: "Algiers" };
 
 const testMode = new URLSearchParams(location.search).has("test");
 const W = (window.__wv = { ready: false, errors: [], settings });
@@ -30,8 +26,9 @@ window.addEventListener("unhandledrejection", (e) => W.errors.push(String(e.reas
 async function main() {
   await loadLanguages();
   applyDom();
-  document.getElementById("btn-lang").textContent = settings.get("lang").toUpperCase();
-  document.getElementById("btn-lang").onclick = () => settings.set("lang", settings.get("lang") === "de" ? "en" : "de");
+  const langBtn = document.getElementById("btn-lang");
+  langBtn.textContent = settings.get("lang").toUpperCase();
+  langBtn.onclick = () => settings.set("lang", settings.get("lang") === "de" ? "en" : "de");
 
   const viewer = createViewer("globe", settings, { testMode });
   const scene = viewer.scene;
@@ -52,25 +49,12 @@ async function main() {
   scene.verticalExaggeration = settings.get("exaggeration");
   const overlays = addOverlays(viewer);
   overlays.show = settings.get("borders");
-  const cities = scene.primitives.add(new Cesium.LabelCollection());
-  const cityList = await (await fetch("data/cities.json")).json();
-  const drawCities = () => {
-    cities.removeAll();
-    const en = settings.get("lang") === "en";
-    for (const [name, lat, lon, rank] of cityList) {
-      cities.add({
-        position: Cesium.Cartesian3.fromDegrees(lon, lat, 300 * settings.get("exaggeration")),
-        text: en ? EN_NAMES[name] || name : name, font: `${rank === 1 ? 13 : 11}px Segoe UI, sans-serif`,
-        fillColor: Cesium.Color.WHITE.withAlpha(0.92), outlineColor: Cesium.Color.BLACK.withAlpha(0.85), outlineWidth: 3,
-        style: Cesium.LabelStyle.FILL_AND_OUTLINE, verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
-        distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, rank === 1 ? 9e6 : rank === 2 ? 3e6 : 1.2e6),
-        disableDepthTestDistance: 2.5e5,
-      });
-    }
-    cities.show = settings.get("cities");
-  };
-  drawCities();
-  onLanguage(drawCities);
+  const cities = new Cities(viewer, document.getElementById("cities"));
+  await cities.load("data/cities500k.json");
+  const configureCities = () => cities.configure({ show: settings.get("cities"), minPop: settings.get("cityMinPop"),
+    lang: settings.get("lang"), exag: settings.get("exaggeration") });
+  configureCities();
+  W.cities = cities;
 
   document.getElementById("attribution").innerHTML = ATTRIBUTION
     .map(([txt, url]) => (url ? `<a href="${url}" target="_blank" rel="noopener">${txt}</a>` : txt)).join(" · ");
@@ -88,7 +72,7 @@ async function main() {
   });
 
   // --- data tracks and layers -----------------------------------------------------------------
-  const fields = new TextureTrack(scene, { maxTextures: 12 });
+  const fields = new TextureTrack(scene, { maxTextures: 12, mipmap: true });
   const colors = new TextureTrack(scene, { maxTextures: 8 });
   const rain = new TextureTrack(scene, { maxTextures: 6, maxGapMin: 8, prefetch: 1 });
   const relief = new Relief(viewer);
@@ -99,21 +83,25 @@ async function main() {
   const cells = new Cells(viewer);
   const wind = new Wind(viewer);
   const timeline = new Timeline();
-  const probe = new Probe(document.getElementById("probe"));
   const legend = new Legend(document.getElementById("legend"));
   const status = new Status();
   const fps = fpsMeter(scene);
-  Object.assign(W, { fields, colors, rain, relief, volume, timeline, measureFps: (ms) => fps.measure(ms) });
+  let forceRender = 0;
+  Object.assign(W, {
+    fields, colors, rain, relief, volume, timeline,
+    // measuring FPS needs continuous rendering (render-on-demand would otherwise idle)
+    measureFps: async (ms = 5000) => { forceRender++; try { return await fps.measure(ms); } finally { forceRender--; } },
+  });
   legend.init().then(() => renderLegend());
 
   let catalog = null, grid = null, rainGrid = null, health = null;
   const lists = { clouds: [], radar: [], lightning: [], cells: [] };
+  const current = { flashes: [], cells: null, flashFid: null };
 
   viewer.onRenderError = () => {
     volume.enabled = false;
     settings.set("cloudMode", "relief");
-    status.warn.classList.remove("hidden");
-    status.warn.textContent = "Render error: volumetric clouds disabled";
+    W.errors.push("Render error: volumetric clouds disabled");
   };
 
   const plxSuffix = () => (settings.get("parallax") ? "_plx" : "");
@@ -138,19 +126,23 @@ async function main() {
       grid = m.grid;
       relief.build(grid);
     }
-    if (!rainGrid && lists.radar.length) {
-      rainGrid = (await api.json("radar", lists.radar[0].fid, "meta.json")).grid;
-    }
+    if (!rainGrid && lists.radar.length) rainGrid = (await api.json("radar", lists.radar[0].fid, "meta.json")).grid;
     const obs = lists.clouds.map((f) => f.t);
-    const fc = settings.get("radar") && settings.get("nowcast") ? lists.radar.filter((f) => f.forecast).map((f) => f.t) : [];
-    timeline.setRange({ obs, forecast: fc, liveTime: obs.length ? obs[obs.length - 1] : undefined });
+    const showRadar = settings.get("radar");
+    timeline.setRange({
+      clouds: obs,
+      radar: showRadar ? lists.radar.filter((f) => !f.forecast).map((f) => f.t) : [],
+      nowcast: showRadar && settings.get("nowcast") ? lists.radar.filter((f) => f.forecast).map((f) => f.t) : [],
+      lightning: settings.get("lightning") ? lists.lightning.map((f) => f.t) : [],
+    }, obs.length ? obs[obs.length - 1] : undefined);
     status.setAge(obs.length ? obs[obs.length - 1] : null);
     document.getElementById("loading").querySelector("span").textContent = lists.clouds.length ? t("ui.loading") : t("ui.waiting");
     updateLayers(timeline.t, true);
+    scene.requestRender();
   }
 
   async function refreshHealth() {
-    try { health = await api.health(); status.setHealth(health); panel.updateRaw(health.raw); } catch { /* server restarting */ }
+    try { health = await api.health(); status.setHealth(health); shell.updateRaw(health.raw); } catch { /* server restarting */ }
   }
 
   // --- per-time updates (cheap work only; heavy work debounced) ------------------------------------
@@ -203,38 +195,53 @@ async function main() {
       const rf = s.radar ? nearest(lists.radar, tt, 6) : null;
       radarDrape.update(rf && rainGrid ? api.asset("radar", rf.fid, "drape.png") : null, rainGrid, s.radarOpacity);
       overlays.raise();
-      // lightning
+      // lightning (last 15 min, keep the points for the probe)
       lightning.show = s.lightning;
       const lf = s.lightning ? latestBefore(lists.lightning, tt, 15) : null;
       if (lf) {
-        const pts = await api.json("lightning", lf.fid, "flashes.json").catch(() => []);
-        lightning.setData(`${lf.fid}|${s.exaggeration}`, pts, await heightSampler().catch(() => null), s.exaggeration);
-      } else lightning.setData("none", [], null, 1);
+        if (current.flashFid !== lf.fid) {
+          current.flashes = await api.json("lightning", lf.fid, "flashes.json").catch(() => []);
+          current.flashFid = lf.fid;
+        }
+        lightning.setData(`${lf.fid}|${s.exaggeration}`, current.flashes, await heightSampler().catch(() => null), s.exaggeration);
+      } else { lightning.setData("none", [], null, 1); current.flashes = []; current.flashFid = null; }
       // storm cells
       cells.show = s.cells;
       const cf = s.cells ? latestBefore(lists.cells, tt, 15) : null;
-      if (cf) cells.setData(cf.fid, await api.json("cells", cf.fid, "cells.json").catch(() => null), s.exaggeration, s.cellLabels, fmtHeight);
+      current.cells = cf ? await api.json("cells", cf.fid, "cells.json").catch(() => null) : null;
+      if (cf) cells.setData(cf.fid, current.cells, s.exaggeration, s.cellLabels, fmtHeight);
       else cells.setData("none", null, 1, false, fmtHeight);
       // wind
       wind.show = s.wind;
       if (s.wind && catalog && catalog.wind) wind.setField(catalog.wind, s.windLevel, tt, s.windLines, s.exaggeration);
+      scene.requestRender();
     }, now ? 0 : 120);
   }
 
+  let probeTimer = null;
   timeline.onChange((tt) => {
     viewer.clock.currentTime = Cesium.JulianDate.fromDate(new Date(tt));
     updateLayers(tt);
+    clearTimeout(probeTimer);
+    probeTimer = setTimeout(() => probes.refreshAll(), 400);
+    scene.requestRender();
   });
+  // playback buffering: hold the time cursor until the next frame's textures are on the GPU
+  timeline.canAdvance = (tt) => fields.isReady(tt);
 
   // --- render loop hook ----------------------------------------------------------------------
   const dayLight = new Cesium.DirectionalLight({ direction: new Cesium.Cartesian3(0, 0, -1) });
   const sunLight = new Cesium.SunLight();
+  let lastCam = "";
   scene.preRender.addEventListener(() => {
     timeline.tick();
+    pumpUploads();
     const s = settings.v;
     const tt = timeline.t;
-    fields.update(tt);
-    colors.update(tt);
+    const playing = timeline.playing;
+    drapeState.playing = playing;
+    fields.update(tt, playing ? 5 : 2);
+    colors.update(tt, playing ? 4 : 2);
     rain.update(tt);
     if (s.lighting === "day") {
       const c = viewer.camera.positionWC;
@@ -244,18 +251,31 @@ async function main() {
       dayLight.direction = Cesium.Cartesian3.normalize(dir, dir);
       scene.light = dayLight;
     } else scene.light = sunLight;
+    const p = viewer.camera.positionWC, d = viewer.camera.directionWC;
+    const camKey = `${p.x.toFixed(0)},${p.y.toFixed(0)},${p.z.toFixed(0)},${d.x.toFixed(4)},${d.y.toFixed(4)}`;
+    const moving = camKey !== lastCam || playing;
+    lastCam = camKey;
     const mode = s.cloudMode;
     relief.show = mode === "relief";
     if (mode === "relief") relief.update({ fields, colors, exag: s.exaggeration, alpha: s.reliefAlpha, threshold: s.coverThreshold, colorMode: s.cloudColor });
-    if (mode === "volume") { volume.ensure(s.resScale); volume.update({ fields, colors, rain, rainGrid, grid, s }); }
+    if (mode === "volume") { volume.ensure(s.resScale); volume.update({ fields, colors, rain, rainGrid, grid, s, moving }); }
     volume.enabled = mode === "volume" && fields.current.ready;
     lightning.animate();
     if (s.wind) wind.animate(s.windSpeed);
-    status.setFps(fps.fps, s.showFps);
   });
 
+  // render on demand: keep requesting frames only while something animates or converges
+  const animating = () => forceRender > 0 || timeline.playing || volume.accumulating || drapeState.fading
+    || pendingUploads() > 0 || (settings.get("wind") && wind.coll.length > 0) || lightning.animating;
+  (function animator() {
+    if (animating()) scene.requestRender();
+    requestAnimationFrame(animator);
+  })();
+
   // --- settings reactions ----------------------------------------------------------------------
-  settings.on("exaggeration", (v) => { scene.verticalExaggeration = v; drawCities(); updateLayers(timeline.t, true); });
+  settings.on("*", () => scene.requestRender());
+  settings.on("exaggeration", (v) => { scene.verticalExaggeration = v; configureCities(); updateLayers(timeline.t, true); });
+  settings.on(["cities", "cityMinPop", "lang"], () => configureCities());
   settings.on("terrain", (v) => setTerrain(viewer, v));
   settings.on("basemap", (v) => {
     const old = viewer.imageryLayers.get(0);
@@ -263,27 +283,34 @@ async function main() {
     viewer.imageryLayers.remove(old, true);
   });
   settings.on("borders", (v) => { overlays.show = v; });
-  settings.on("cities", (v) => { cities.show = v; });
   settings.on("atmosphere", (v) => { scene.skyAtmosphere.show = v; scene.globe.showGroundAtmosphere = v; scene.fog.enabled = v; });
   settings.on("lighting", (v) => { scene.globe.enableLighting = v === "sun"; });
   scene.globe.enableLighting = settings.get("lighting") === "sun";
-  settings.on(["parallax", "product", "nowcast", "radar"], () => { grid = null; fieldPixelsKey = null; refreshCatalog(); });
-  settings.on(["imagery2d", "imageryOpacity", "radarOpacity", "lightning", "cells", "cellLabels", "wind", "windLevel", "windLines"], () => updateLayers(timeline.t, true));
+  settings.on("cloudMode", (v) => { if (v !== "off") settings.set("lastCloudMode", v); });
+  settings.on("imagery2d", (v) => { if (v !== "off") settings.set("lastImagery", v); });
+  settings.on(["parallax", "product", "nowcast", "radar", "lightning"], () => { grid = null; fieldPixelsKey = null; refreshCatalog(); });
+  settings.on(["imagery2d", "imageryOpacity", "radarOpacity", "cells", "cellLabels", "wind", "windLevel", "windLines"], () => updateLayers(timeline.t, true));
   settings.on(["cloudColor", "cloudMode", "radar", "wind", "heightUnit", "speedUnit"], () => renderLegend());
+  settings.on(["heightUnit", "speedUnit", "parallax"], () => probes.refreshAll());
   settings.on("windowHours", () => refreshCatalog());
+  settings.on("showFps", (v) => hud.setVisible(v));
   onLanguage(() => {
     renderLegend();
+    timeline.renderSpeed();
+    timeline.render();
     timeline.emit();
-    document.getElementById("btn-lang").textContent = settings.get("lang").toUpperCase();
-    status.setAge(lists.clouds.length ? lists.clouds[lists.clouds.length - 1].t : null);
+    langBtn.textContent = settings.get("lang").toUpperCase();
+    status.render();
+    probes.refreshAll();
   });
   function renderLegend() {
     legend.render({ cloudColor: settings.get("cloudColor"), cloudMode: settings.get("cloudMode"), radar: settings.get("radar"),
       wind: settings.get("wind"), windBins: Wind.legend() });
   }
 
-  // --- panel + probe ---------------------------------------------------------------------------
-  const panel = new Panel(document.getElementById("panel"), {
+  // --- shell, probes, HUD ----------------------------------------------------------------------
+  const helpEl = document.getElementById("help");
+  const shell = new Shell({
     products: () => {
       const have = Object.keys((catalog && catalog.products) || {}).filter((p) => ["mtg", "msg", "l1c"].includes(p));
       return have.length ? have : ["mtg"];
@@ -294,15 +321,41 @@ async function main() {
       await fetch(`api/raw/process${time ? `?time=${encodeURIComponent(time)}` : ""}`, { method: "POST" });
       refreshHealth();
     },
+    help: (show = true) => renderHelp(helpEl, show),
+    live: () => timeline.setLive(true),
   });
+  W.shell = shell;
+
+  const probes = new Probes(viewer, document.getElementById("probes"), {
+    time: () => timeline.t,
+    plx: () => settings.get("parallax"),
+    lightningNear: (lat, lon) => (settings.get("lightning")
+      ? current.flashes.filter((f) => distanceKm(lat, lon, f.lat, f.lon) <= 20).reduce((n, f) => n + (f.n || 1), 0) : null),
+    nearestCell: (lat, lon) => {
+      if (!settings.get("cells") || !current.cells) return null;
+      let best = null;
+      for (const c of current.cells.cells || []) {
+        const km = distanceKm(lat, lon, c.lat, c.lon);
+        if (km <= 50 && (!best || km < best.km)) best = { ...c, km };
+      }
+      return best;
+    },
+  });
+  W.probes = probes;
+
+  const hud = new Hud(scene, document.getElementById("hud"), () =>
+    `MODE  ${settings.get("cloudMode")}  steps ${volume.u.steps}  ${settings.get("cloudMode") === "volume" ? `accum ${Math.min(volume.n, MAX_ACCUM)}/${MAX_ACCUM}` : ""}\n`
+    + `TEX   uploads ${pendingUploads()}  render ${animating() ? "active" : "on demand"}`);
+  hud.setVisible(settings.get("showFps"));
+  W.hud = hud;
 
   const handler = new Cesium.ScreenSpaceEventHandler(scene.canvas);
   handler.setInputAction((e) => {
     const ray = viewer.camera.getPickRay(e.position);
     const pos = ray && scene.globe.pick(ray, scene);
-    if (!pos) { probe.hide(); return; }
+    if (!pos) return;
     const c = Cesium.Cartographic.fromCartesian(pos);
-    probe.show(Cesium.Math.toDegrees(c.latitude), Cesium.Math.toDegrees(c.longitude), new Date(timeline.t).toISOString(), settings.get("parallax"));
+    probes.add(Cesium.Math.toDegrees(c.latitude), Cesium.Math.toDegrees(c.longitude));
   }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
   // --- start -----------------------------------------------------------------------------------
@@ -310,13 +363,19 @@ async function main() {
   refreshHealth();
   setInterval(refreshCatalog, 60000);
   setInterval(refreshHealth, 60000);
-  const done = () => { document.getElementById("loading").classList.add("done"); W.ready = true; };
-  if (lists.clouds.length) {
-    const wait = setInterval(() => { if (fields.current.ready) { clearInterval(wait); done(); } }, 200);
-    setTimeout(() => { clearInterval(wait); done(); }, 15000);
-  } else {
-    const wait = setInterval(async () => { if (lists.clouds.length) { clearInterval(wait); done(); } }, 2000);
-  }
+  setInterval(() => { status.render(); timeline.updateLivePill(); }, 30000);
+  const done = () => {
+    if (W.ready) return;
+    document.getElementById("loading").classList.add("done");
+    W.ready = true;
+    if (!testMode) coach(document.getElementById("coach"));
+    scene.requestRender();
+  };
+  const wait = setInterval(() => {
+    scene.requestRender();
+    if (lists.clouds.length && fields.current.ready) { clearInterval(wait); done(); }
+  }, 250);
+  setTimeout(() => { if (lists.clouds.length) { clearInterval(wait); done(); } }, 15000);
 }
 
 main().catch((e) => {

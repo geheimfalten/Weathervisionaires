@@ -34,6 +34,22 @@
   check("no blend across a data gap", tr.bracket(1200000).b === -1);
   check("outside data returns null", tr.bracket(3600000 + 26 * 60000) === null);
 
+  const { toBars } = await import("./js/timeline.js");
+  const m = 60000;
+  const bars = toBars([0, 10 * m, 20 * m, 90 * m], 10);
+  check("timeline lanes merge contiguous frames", bars.length === 2 && bars[0][0] === -5 * m && bars[0][1] === 25 * m);
+
+  const { boxesOverlap } = await import("./js/project.js");
+  check("label boxes overlap test", boxesOverlap({ x: 0, y: 0, w: 10, h: 10 }, { x: 5, y: 5, w: 10, h: 10 })
+    && !boxesOverlap({ x: 0, y: 0, w: 10, h: 10 }, { x: 11, y: 0, w: 5, h: 5 }));
+
+  const { hourBracket } = await import("./js/layers/wind.js");
+  const hb = hourBracket(["2026-11-29T12:00Z", "2026-11-29T13:00Z"], Date.parse("2026-11-29T12:30Z"));
+  check("wind hour interpolation bracket", hb.i0 === 0 && hb.i1 === 1 && Math.abs(hb.f - 0.5) < 1e-9);
+
+  const cities = await (await fetch("data/cities500k.json")).json();
+  check("cities file: >= 180 rows, all >= 500k", cities.length >= 180 && cities.every((c) => c[4] >= 500000));
+
   document.getElementById("out").innerHTML = results.map((r) => `<li class="${r.ok ? "ok" : "bad"}">${r.ok ? "✔" : "✘"} ${r.name}</li>`).join("");
   window.__selftest = { passed: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).map((r) => r.name) };
 </script>

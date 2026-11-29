@@ -100,6 +100,9 @@ uniform int u_steps;
 uniform int u_lightSteps;
 uniform int u_colorMode;
 uniform int u_debug;
+uniform float u_seed;       // progressive-accumulation frame index
+uniform vec2 u_jit;         // sub-pixel jitter in pixels (-0.5..0.5)
+uniform float u_skip;       // 1 = accumulation converged: output nothing, history is reused
 in vec2 v_textureCoordinates;
 
 const float A_WGS = 6378137.0;
@@ -130,8 +133,14 @@ float fbm(vec3 p) { return 0.62 * vnoise(p) + 0.38 * vnoise(p * 2.7 + 3.1); }
 vec4 field(vec2 ll, out vec2 st) {
   st = (ll - u_domain.xy) / (u_domain.zw - u_domain.xy);
   if (any(lessThan(st, vec2(0.0))) || any(greaterThan(st, vec2(1.0)))) return vec4(0.0);
-  vec3 f = mix(texture(u_fieldA, st).rgb, texture(u_fieldB, st).rgb, u_mix);
+  vec3 f = mix(textureLod(u_fieldA, st, 0.0).rgb, textureLod(u_fieldB, st, 0.0).rgb, u_mix);
   return vec4(f.r * WV_SCALE, f.b * WV_SCALE, f.g, 1.0);
+}
+// Coarse cloud cover around st from mip level 4 (16x16 texel average, ~50 km): 0 = empty block.
+float blockCover(vec2 ll) {
+  vec2 st = (ll - u_domain.xy) / (u_domain.zw - u_domain.xy);
+  if (any(lessThan(st, vec2(0.0))) || any(greaterThan(st, vec2(1.0)))) return 0.0;
+  return max(textureLod(u_fieldA, st, 4.0).g, textureLod(u_fieldB, st, 4.0).g);
 }
 float rainRate(vec2 ll) {
   vec2 st = (ll - u_rainDomain.xy) / (u_rainDomain.zw - u_rainDomain.xy);
@@ -147,7 +156,7 @@ float cloudSigma(vec3 p, float h, vec4 f) {
   float cov = smoothstep(u_threshold, min(u_threshold + 0.35, 1.0), f.z);
   float d = cov * prof;
   if (u_noise > 0.0) {
-    float n = fbm(p * 1.6e-4 + vec3(u_time * 0.02, 0.0, 0.0));
+    float n = fbm(p * 1.6e-4);
     d = clamp(d - u_noise * (1.0 - n) * 0.85 + u_noise * 0.15, 0.0, 1.0);
   }
   // thin high cloud (cirrus) is less dense than low/mid cloud
@@ -155,8 +164,10 @@ float cloudSigma(vec3 p, float h, vec4 f) {
 }
 
 void main() {
+  if (u_skip > 0.5) { out_FragColor = vec4(0.0); return; }
   vec2 uv = v_textureCoordinates;
-  vec4 nEC = czm_inverseProjection * vec4(uv * 2.0 - 1.0, -1.0, 1.0);
+  vec2 uvj = uv + u_jit / czm_viewport.zw;      // sub-pixel jitter: accumulation also anti-aliases
+  vec4 nEC = czm_inverseProjection * vec4(uvj * 2.0 - 1.0, -1.0, 1.0);
   vec3 rd = normalize((czm_inverseView * vec4(normalize(nEC.xyz / nEC.w), 0.0)).xyz);
   vec3 ro = czm_viewerPositionWC;
   float raw = texture(depthTexture, uv).r;
@@ -180,8 +191,8 @@ void main() {
 
   float dt0 = (t1 - t0) / float(u_steps);
   float dt = dt0;
-  // white-noise start offset per pixel (no diagonal structure; the composite pass filters it)
-  float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+  // white-noise start offset per pixel, rotated by the golden ratio each accumulation frame
+  float jitter = fract(fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) + u_seed * 0.61803399);
   float t = t0 + dt * jitter;
   vec3 sun = czm_lightDirectionWC;
   float cs = dot(rd, sun);
@@ -196,6 +207,12 @@ void main() {
     vec3 up = normalize(p);
     float h = heightOf(p) / u_exag;
     vec2 ll = lonLat(p);
+    // empty-space skipping: no cloud (and no rain shaft) anywhere in this ~50 km block
+    if (u_rainOn < 0.5 && blockCover(ll) < 0.003) {
+      t += dt0 * 3.0;
+      dt = dt0 * 3.0;
+      continue;
+    }
     vec2 st;
     vec4 f = field(ll, st);
     float sig = cloudSigma(p, h, f);
@@ -208,7 +225,7 @@ void main() {
     if (u_rainOn > 0.5 && f.w > 0.5 && h < f.y && h > -200.0) {
       float rr = rainRate(ll);
       if (rr > 0.15) {
-        float streak = 0.55 + 0.45 * vnoise(vec3(p.xy * 4e-4, (h + u_time * 6000.0) * 1e-3));
+        float streak = 0.55 + 0.45 * vnoise(vec3(p.xy * 4e-4, h * 1e-3));
         float rs = clamp(rr / 20.0, 0.02, 1.0) * 2.5e-4 * streak * u_density;
         sig += rs;
         rainCol = vec3(0.55, 0.62, 0.72) * rs;
@@ -253,9 +270,25 @@ void main() {
 }
 `;
 
+// Progressive accumulation: running mean of jittered frames while camera and data stay unchanged.
+// u_w = 1/(n+1); n = 0 restarts from the current frame, u_w = 0 keeps the converged history.
+export const ACCUM_FS = /* glsl */ `
+uniform sampler2D u_cur;
+uniform sampler2D u_hist;
+uniform float u_w;
+in vec2 v_textureCoordinates;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec4 cur = texelFetch(u_cur, clamp(p, ivec2(0), textureSize(u_cur, 0) - 1), 0);
+  vec4 hist = texelFetch(u_hist, clamp(p, ivec2(0), textureSize(u_hist, 0) - 1), 0);
+  out_FragColor = u_w >= 0.999 ? cur : mix(hist, cur, u_w);
+}
+`;
+
 export const COMPOSITE_FS = /* glsl */ `
 uniform sampler2D colorTexture;
 uniform sampler2D u_clouds;
+uniform float u_sharp;      // 0 = fresh noisy frame (blur it), 1 = converged (plain bilinear)
 in vec2 v_textureCoordinates;
 void main() {
   vec4 scene = texture(colorTexture, v_textureCoordinates);
@@ -264,13 +297,14 @@ void main() {
   ivec2 i0 = ivec2(floor(p));
   vec2 f = fract(p);
   ivec2 mx = sz - 1;
-  // bilinear upsample of a 3x3 Gaussian-filtered neighbourhood: removes ray-march jitter grain
+  // Gaussian-weighted 4x4 upsample; its radius shrinks as accumulation converges
+  float sigma2 = mix(1.1, 0.18, u_sharp);
   vec4 acc = vec4(0.0);
   float wsum = 0.0;
   for (int y = -1; y <= 2; y++) {
     for (int x = -1; x <= 2; x++) {
       vec2 dd = vec2(float(x), float(y)) - f;
-      float w = exp(-dot(dd, dd) / 1.1);
+      float w = exp(-dot(dd, dd) / sigma2);
       acc += w * texelFetch(u_clouds, clamp(i0 + ivec2(x, y), ivec2(0), mx), 0);
       wsum += w;
     }

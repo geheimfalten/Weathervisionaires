@@ -15,6 +15,7 @@ from . import pipeline
 from .config import Settings
 from .decode import konrad3d, odim
 from .process import lightning as lightning_proc
+from .process.dem import DemCache
 from .process import radar as radar_proc
 from .sources import dwd, openmeteo
 from .sources.eumetview import EumetView
@@ -33,6 +34,7 @@ class Poller:
         self.store = store
         self.http = session
         self.ev = EumetView(session)
+        self.dem = DemCache(settings.data_dir, session)
         self.status: dict[str, dict] = {}
         self._stop = threading.Event()
         self._wakes: dict[str, threading.Event] = {}
@@ -111,13 +113,28 @@ class Poller:
             for ref in sorted(todo, key=lambda r: r.time, reverse=True)[: self.s.frames_per_cycle]:
                 raw = self.http.get(ref.url, timeout=120).content
                 try:
-                    pipeline.process_cloud_file(self.store, product, raw, ref.url, sat_lon=sat_lon)
+                    pipeline.process_cloud_file(self.store, product, raw, ref.url, sat_lon=sat_lon,
+                                                ground_fn=self.dem.for_grid, precip_fn=self.radar_for)
                     done += 1
                 except ValueError as e:  # DecodeError: partial upload, retried next cycle
                     log.info("skip %s: %s", ref.name, e)
             if len(todo) > self.s.frames_per_cycle:
                 self.wake()  # more backlog: run again soon
         return {"processed": done}
+
+    def radar_for(self, grid, when: datetime):
+        """Radar analysis within 6 min of `when`, resampled onto `grid` (None if there is none yet)."""
+        best = None
+        for fid in self.store.frames("radar"):
+            m = self.store.meta("radar", fid) or {}
+            if m.get("forecast"):
+                continue
+            d = abs((time_of(fid) - when).total_seconds())
+            if d <= 360 and (best is None or d < best[0]):
+                best = (d, fid)
+        if not best:
+            return None
+        return radar_proc.on_grid(self.store.asset_path("radar", best[1], "value.png").read_bytes(), grid)
 
     def task_imagery(self) -> dict:
         done = 0

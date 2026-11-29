@@ -1,15 +1,27 @@
 // Time-indexed texture tracks: picks the two frames around the current time, loads them as GPU
 // textures (with prefetch) and reports the crossfade factor. Never shows a gap while loading.
+// Uploads go through a shared queue so at most UPLOADS_PER_FRAME textures are created per frame.
 import { loadImage } from "./api.js";
 import { destroy, placeholder, textureFromImage } from "./gpu.js";
 
+const UPLOADS_PER_FRAME = 2;
+const queue = [];
+
+// Called once per rendered frame (preRender). Returns true while work is pending.
+export function pumpUploads() {
+  for (let i = 0; i < UPLOADS_PER_FRAME && queue.length; i++) queue.shift()();
+  return queue.length > 0;
+}
+export const pendingUploads = () => queue.length;
+
 export class TextureTrack {
-  constructor(scene, { maxTextures = 10, maxGapMin = 25, prefetch = 2, linear = true } = {}) {
+  constructor(scene, { maxTextures = 10, maxGapMin = 25, prefetch = 2, linear = true, mipmap = false } = {}) {
     this.scene = scene;
     this.maxTextures = maxTextures;
     this.maxGap = maxGapMin * 60000;
     this.prefetch = prefetch;
     this.linear = linear;
+    this.mipmap = mipmap;
     this.frames = [];
     this.urlFor = null;
     this.tex = new Map();      // key -> Texture
@@ -30,8 +42,7 @@ export class TextureTrack {
   flush() {
     this.version++;
     const keep = new Set([this.current.texA, this.current.texB]);
-    for (const [k, t] of this.tex) if (!keep.has(t)) destroy(t);
-    for (const [k, t] of [...this.tex]) if (!keep.has(t)) this.tex.delete(k);
+    for (const [k, t] of [...this.tex]) if (!keep.has(t)) { destroy(t); this.tex.delete(k); }
     this.order = this.order.filter((k) => this.tex.has(k));
     this.pending.clear();
   }
@@ -44,12 +55,15 @@ export class TextureTrack {
     this.pending.add(k);
     const v = this.version;
     loadImage(k).then((img) => {
-      this.pending.delete(k);
-      if (v !== this.version || this.scene.isDestroyed()) return;
-      this.tex.set(k, textureFromImage(this.scene, img, { linear: this.linear }));
-      this.order.push(k);
-      this._evict();
-      if (this.onLoad) this.onLoad(f);
+      queue.push(() => {
+        this.pending.delete(k);
+        if (v !== this.version || this.scene.isDestroyed()) return;
+        this.tex.set(k, textureFromImage(this.scene, img, { linear: this.linear, mipmap: this.mipmap }));
+        this.order.push(k);
+        this._evict();
+        if (this.onLoad) this.onLoad(f);
+      });
+      this.scene.requestRender();
     }).catch((e) => { this.pending.delete(k); console.warn(e.message); });
   }
 
@@ -76,7 +90,17 @@ export class TextureTrack {
     return { a, b, mix };
   }
 
-  update(t) {
+  // Playback buffering: are the textures for time t loaded? (starts loading them if not)
+  isReady(t) {
+    const br = this.bracket(t);
+    if (!br) return true;
+    const need = [this.frames[br.a], br.b >= 0 ? this.frames[br.b] : null].filter(Boolean);
+    let ok = true;
+    for (const f of need) if (!this.tex.has(this.key(f))) { this._load(f); ok = false; }
+    return ok;
+  }
+
+  update(t, prefetch = this.prefetch) {
     const br = this.bracket(t);
     if (!br || !this.urlFor) {
       this.current = { texA: null, texB: null, mix: 0, a: null, b: null, ready: false };
@@ -85,7 +109,7 @@ export class TextureTrack {
     const fa = this.frames[br.a], fb = br.b >= 0 ? this.frames[br.b] : fa;
     this._load(fa);
     this._load(fb);
-    for (let i = 1; i <= this.prefetch; i++) {
+    for (let i = 1; i <= prefetch; i++) {
       const f = this.frames[br.a + i + 1];
       if (f) this._load(f);
     }
@@ -94,7 +118,7 @@ export class TextureTrack {
       this.current = { texA: ta, texB: tb, mix: br.mix, a: fa, b: fb, ready: true };
     } else if (ta) {
       this.current = { texA: ta, texB: ta, mix: 0, a: fa, b: fa, ready: true };
-    } // else keep previous pair until the new one is loaded
+    } // else keep the previous pair until the new one is loaded
     return this.current;
   }
 

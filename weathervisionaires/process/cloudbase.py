@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 from scipy import ndimage
 
-MODEL = "heuristic-v1"
+MODEL = "heuristic-v2"  # v2: uses ground height (DEM) and radar precipitation when available
 
 
 def _smooth(x: np.ndarray, lo: float, hi: float) -> np.ndarray:

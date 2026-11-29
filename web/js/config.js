@@ -50,6 +50,7 @@ export const ATTRIBUTION = [
   ["Datenbasis: Deutscher Wetterdienst", "https://opendata.dwd.de"],
   ["Weather data by Open-Meteo.com (CC BY 4.0)", "https://open-meteo.com"],
   ["Terrain: Esri World Elevation / AWS Terrain Tiles", null],
+  ["Cities: Made with Natural Earth", "https://www.naturalearthdata.com"],
   ["CesiumJS (Apache-2.0)", "https://cesium.com/platform/cesiumjs/"],
 ];
 

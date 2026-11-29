@@ -15,14 +15,18 @@ class Swapper {
     this.visible = true;
   }
 
+  get interval() { return this.minInterval * (Swapper.playing ? 2.5 : 1); }
+
   async show(key, makeProvider) {
     if (key === this.key || key === this._pendingKey) return;
     const now = performance.now();
-    if (now - this._lastSwap < this.minInterval) {
+    if (now - this._lastSwap < this.interval) {
       clearTimeout(this._timer);
-      this._timer = setTimeout(() => this.show(key, makeProvider), this.minInterval);
+      this._timer = setTimeout(() => this.show(key, makeProvider), this.interval);
       return;
     }
+    // never keep more than one layer underneath the incoming one (limits globe re-tiling and memory)
+    while (this.layers.length > 1) this.viewer.imageryLayers.remove(this.layers.shift(), true);
     this._lastSwap = now;
     this._pendingKey = key;
     let provider;
@@ -36,13 +40,22 @@ class Swapper {
     const start = performance.now();
     const old = this.layers.slice();
     this.layers.push(layer);
+    Swapper.fading++;
     const step = () => {
       const f = Math.min(1, (performance.now() - start) / this.fadeMs);
       layer.alpha = this.alpha * f;
+      this.viewer.scene.requestRender();
       if (f < 1) requestAnimationFrame(step);
-      else setTimeout(() => {
-        for (const l of old) { this.viewer.imageryLayers.remove(l, true); this.layers.splice(this.layers.indexOf(l), 1); }
-      }, 600);
+      else {
+        Swapper.fading--;
+        setTimeout(() => {
+          for (const l of old) {
+            const i = this.layers.indexOf(l);
+            if (i >= 0) { this.viewer.imageryLayers.remove(l, true); this.layers.splice(i, 1); }
+          }
+          this.viewer.scene.requestRender();
+        }, 600);
+      }
     };
     setTimeout(step, 250);
   }
@@ -53,8 +66,16 @@ class Swapper {
     for (const l of this.layers) this.viewer.imageryLayers.remove(l, true);
     this.layers = [];
     this.key = null;
+    this.viewer.scene.requestRender();
   }
 }
+Swapper.fading = 0;      // number of running fades (render-on-demand keeps rendering while > 0)
+Swapper.playing = false; // slower swaps during playback
+
+export const drapeState = {
+  get fading() { return Swapper.fading > 0; },
+  set playing(v) { Swapper.playing = v; },
+};
 
 // 2D satellite product straight from EUMETView (tiles, any zoom level, whole disc).
 export class SatelliteDrape {

@@ -9,36 +9,44 @@ The browser part of Weathervisionaires. It is plain ES modules with **no build s
 
 | File | Responsibility |
 |---|---|
-| `index.html` | Page shell, import map, `CESIUM_BASE_URL`, top bar, panel, timeline, probe and legend containers |
-| `css/app.css` | Layout and styles (dark glass UI; mobile layout below 700 px) |
-| `js/main.js` | **Orchestrator:** creates the viewer, data tracks and layers; polls `/api/catalog` (60 s) and `/api/health`; per-frame `preRender` hook; reacts to settings |
+| `index.html` | Page shell: import map, `CESIUM_BASE_URL`, top bar with quick layer bar, icon rail, flyout, timeline, overlays (`#cities`, `#probes`), popover, help modal, coach marks, HUD |
+| `css/app.css` | Design tokens (dark and light via `prefers-color-scheme`), rail/flyout, layer bar, timeline lanes, city labels, probe cards, legend chips, mobile bottom tab bar + bottom sheet (< 760 px), reduced motion |
+| `js/main.js` | **Orchestrator:** viewer, data tracks, layers, shell, probes and HUD; polls `/api/catalog` (60 s) and `/api/health`; `preRender` hook; **render-on-demand animator** (requests frames only while something animates or converges) |
 | `js/config.js` | Camera presets, base maps, EUMETView product list, overlays, attribution, quality presets, wind levels |
 | `js/state.js` | Settings store (`settings.get/set/patch/on`), defaults, persistence in `localStorage` |
 | `js/i18n.js` + `i18n/de.json`, `i18n/en.json` | Translations: `t("key.path", {vars})`, `data-i18n` attributes, `onLanguage(fn)` |
 | `js/api.js` | Backend calls (`api.catalog/health/probe/wind/asset/json`) and a decoded-image LRU cache |
-| `js/viewer.js` | Cesium Viewer without Cesium ion, render-error guard, WebGL info, FPS meter, `flyTo` |
+| `js/viewer.js` | Cesium Viewer without Cesium ion (`requestRenderMode: true`), render-error guard, WebGL info, FPS meter, `flyTo` |
+| `js/project.js` | World → screen projection with horizon test, box overlap (used by the city labels and probe markers) |
 | `js/terrain.js` | Esri World Elevation, open AWS terrarium tiles (custom heightmap decoder), or none |
-| `js/gpu.js` | **The only private Cesium API use:** creating `Texture` and `Sampler` objects from images |
-| `js/frames.js` | `TextureTrack`: finds the two frames around the current time, loads them as textures (prefetch, LRU), returns `{texA, texB, mix}` for crossfades |
-| `js/timeline.js` | Time cursor, play/pause, speed, live follow, keyboard (Space, ←, →), frame and nowcast ticks |
-| `js/drape.js` | Time-varying imagery layers that fade in without flicker: EUMETView 2D products, the radar image, border and coastline overlays |
-| `js/clouds/glsl.js` | All shaders: relief vertex/fragment, volumetric ray-march, composite, colour ramps |
+| `js/gpu.js` | **The only private Cesium/raw WebGL use:** textures from images (optionally mipmapped), render textures, `copyTexture` (blit, restores GL state) |
+| `js/frames.js` | `TextureTrack`: frames A/B around the time + mix, prefetch, LRU, `isReady(t)` for playback buffering; shared upload queue (`pumpUploads`, ≤ 2 per frame) |
+| `js/timeline.js` | Time cursor, play/step, speed chips, live pill with data age, per-source availability lanes (`toBars`), day separators, hover tooltip, keyboard |
+| `js/drape.js` | Time-varying imagery layers (EUMETView 2D products, radar image) with fade-in; at most one old layer underneath; `drapeState` for render-on-demand |
+| `js/clouds/glsl.js` | All shaders: relief, volumetric ray-march (empty-space skipping, jitter, converged early-out), accumulation, composite |
 | `js/clouds/relief.js` | Relief mode: static grid mesh displaced on the GPU by cloud-top height |
-| `js/clouds/volume.js` | Volumetric mode: two post-process stages (march at reduced resolution, then blurred upsample + composite) |
-| `js/layers/lightning.js` | Flickering lightning billboards at cloud-top height |
+| `js/clouds/volume.js` | Volumetric mode: march → progressive accumulation (history texture) → Gaussian/bilinear upsample + composite; adaptive steps while moving |
+| `js/layers/cities.js` | **City overlay:** cities ≥ 500 k as DOM labels, decluttered in screen space by population; DE/EN names; minimum-size filter |
+| `js/layers/lightning.js` | Lightning as one GPU point primitive; flicker computed in the vertex shader |
 | `js/layers/cells.js` | KONRAD3D storm cells: extruded polygons, forecast-track arrows, labels |
-| `js/layers/wind.js` + `js/workers/streamlines.js` | Streamlines traced in a web worker, drawn as polylines with an animated "comet" material |
-| `js/ui/panel.js` | Settings panel built from a declarative schema (`schema()`); rebuilt on language change |
-| `js/ui/widgets.js` | Probe popup, legends, status chips, unit formatting (`fmtHeight`, `fmtSpeed`) |
-| `data/cities.json` | City labels `[name, lat, lon, rank]` (German names; English aliases in `main.js`) |
+| `js/layers/wind.js` + `js/workers/streamlines.js` | Streamlines (interpolated between model hours) traced in a web worker, drawn with an animated "comet" material |
+| `js/ui/shell.js` | Icon rail + flyout panels from a declarative `schema()` (essential/expert items), quick layer bar, keyboard shortcuts, help overlay, first-run coach marks |
+| `js/ui/widgets.js` | Anchored, pinnable probes; legend chips; status chip + popover; performance HUD (FPS, CPU ms, GPU ms via timer queries); unit formatting |
+| `js/ui/icons.js` | Inline stroke icons |
+| `data/cities500k.json` | `[name_en, name_de, lat, lon, population]`, generated by `tools/build_cities.py` from Natural Earth |
 | `selftest.html` | Browser tests of the pure functions; results in `window.__selftest` |
 
 ## Data flow per frame
 
-1. `timeline.tick()` advances the time `t` when playing. In live mode, `t` is the newest observation.
-2. `fields`, `colors` and `rain` (`TextureTrack`s) pick frames A and B around `t`, plus the mix factor.
-3. The relief or volume renderer copies those textures and the settings into its uniforms. No geometry is rebuilt.
-4. Heavier work runs debounced (120 ms) after a time change, in `updateLayers`: drapes, lightning, cells, wind.
+1. **Render on demand.** Cesium only renders when the camera moves, tiles load, or `scene.requestRender()` is called. The animator in `main.js` requests frames only while something animates: playback, wind, lightning, drape fades, pending uploads, volume accumulation.
+2. **Per frame** (`preRender`):
+   - `timeline.tick()` advances `t` when playing (it waits while `fields.isReady(t)` is false).
+   - `pumpUploads()` creates at most 2 textures.
+   - The `TextureTrack`s pick frames A and B around `t`.
+   - The renderers copy textures and settings into their uniforms; no geometry is rebuilt.
+3. **Volumetric clouds.** While camera, data and settings are unchanged, each frame adds one jittered sample to the running mean. After 16 frames the march is skipped, and the GPU idles if nothing else animates.
+4. **Heavier work** runs debounced (120 ms) after a time change, in `updateLayers`: drapes, lightning, cells, wind.
+5. **DOM overlays** (city labels, probe markers) are positioned in `postRender`.
 
 ## Data contract with the backend
 
@@ -55,11 +63,13 @@ The browser part of Weathervisionaires. It is plain ES modules with **no build s
 
 - **Add a setting:**
   1. Add a default in `state.js` `DEFAULTS`.
-  2. Add a control in `ui/panel.js` `schema()`.
+  2. Add a control in `ui/shell.js` `schema()` (group: layers, clouds, time, view or settings).
   3. Add a label `set.<key>` in both `i18n/*.json`.
   4. React to it in `main.js` (`settings.on("key", …)`), or read `settings.v.key` in the `preRender` hook.
+- **Regenerate the city list:** `python tools/build_cities.py --min-pop 500000` (Natural Earth, public domain).
+- **Add a panel control:** add an item to the right group in `ui/shell.js` `schema()`; mark advanced ones `expert: true`.
 - **Add a 2D satellite product:** add `{layer, key, period}` to `IMAGERY` in `config.js`, plus `imagery.<key>` in both language files.
-- **Add a language:** add `i18n/<lang>.json`, list it in `loadLanguages()` in `i18n.js`, and add a button in the `units` section of `panel.js`.
+- **Add a language:** add `i18n/<lang>.json`, list it in `loadLanguages()` in `i18n.js`, and add an option to the `lang` control in the `settings` group of `ui/shell.js`.
 - **Change the cloud look:** edit `MARCH_FS` in `clouds/glsl.js`. The density is in `cloudSigma()`, lighting is in the main loop, and colours are in `wvHeightRamp`/`wvInfraRamp`. Use **Performance → Debug view → Depth buffer bands** to check depth reconstruction.
 - **Upgrade Cesium:**
   1. Change the version in `index.html`, in `selftest.html` and in `CESIUM_BASE_URL`.
@@ -69,8 +79,10 @@ The browser part of Weathervisionaires. It is plain ES modules with **no build s
 
 - **`window.__wv`:**
   - `ready`, `errors` (JS errors), `viewer.errors` (render errors).
-  - `catalog`, `fields.current`, `volume.u` (shader uniforms).
-  - `gl` (renderer, WebGL2, software detection), `await __wv.measureFps(5000)`.
+  - `catalog`, `fields.current`, `volume.u` (shader uniforms), `volume.n` (accumulation frame).
+  - `cities.visibleLabels()`, `shell.show("layers")`, `probes.items`.
+  - `gl` (renderer, WebGL2, software detection), `await __wv.measureFps(5000)` (forces continuous rendering while measuring), `hud`.
+- **Performance display** (*Settings → Performance display*): FPS, CPU ms, GPU ms, accumulation state, render mode.
 - **`?test=1`:** keeps the WebGL drawing buffer, so screenshots work.
 - **URL hash:** `#lon,lat,height,heading,pitch` stores the camera.
 - **Shader compile errors** appear in `__wv.viewer.errors` and switch the app to relief mode. **Reset all settings** (About section) clears the saved fallback.

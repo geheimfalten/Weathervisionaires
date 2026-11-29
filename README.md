@@ -32,18 +32,16 @@ Manual start: `.\.venv\Scripts\python -m weathervisionaires [--port 8777] [--no-
 
 ## Using it
 
-- **Mouse:** drag to rotate, right-drag or wheel to zoom, middle-drag to tilt.
-- **Click the globe** to see cloud top and base, rain rate and wind at all levels at that spot.
-- **Timeline:** ▶ plays, **Live** follows the newest image. Keyboard: Space plays or pauses, ← → step one frame. Yellow ticks are radar nowcast frames.
-- **Settings panel** (left; every setting is remembered in the browser):
-  - **3D clouds:** off / relief / volume, vertical exaggeration ×1–30, colour (lit, by height, satellite, Infra+ style), density, detail noise, cover threshold, parallax correction.
-  - **Time & source:** time window 3–48 h, playback speed, cloud product (MTG 10 min, Meteosat-10 15 min, own L1C).
-  - **Satellite image (2D):** 11 EUMETView products with opacity.
-  - **Precipitation, lightning and storm cells, wind:** on/off, opacity, nowcast, rain shafts, labels, wind level, line count, speed.
-  - **Map & view:** camera presets (Europe, Germany, Alps, North Sea, low flight, top view), terrain (Esri / open AWS terrarium / none), base map (Blue Marble, Sentinel-2 cloudless, OSM), real sun or always day, borders, cities, atmosphere.
-  - **Performance:** quality preset, cloud resolution, ray-marching steps, light steps, FPS display, depth-debug view.
-  - **Language & units:** DE/EN, km or ft, km/h, m/s or kt.
-- The URL hash holds the camera position, so a view can be bookmarked.
+- **Mouse:** drag to rotate, wheel to zoom, middle-drag or Ctrl + drag to tilt.
+- **Quick layer bar** (top): Clouds · Satellite · Radar · Lightning · Cells · Wind · Cities. A click toggles; right-click or long-press opens that layer's settings.
+- **Click the globe** for an anchored card with cloud top and base, rain rate, lightning nearby, the nearest storm cell and wind at all levels. Pin up to 3 cards to compare places; they update when the time changes.
+- **Cities:** a minimalist overlay of the 186 cities with ≥ 500 000 inhabitants (Natural Earth), decluttered by population, in German or English. The minimum size is adjustable.
+- **Timeline:** ▶ plays (it waits for frames to load), ⏮ ⏭ step, speed chips ½× to 4×, **Live** follows the newest image and shows its age. Coloured lanes show where satellite clouds, radar, radar nowcast (yellow, up to +2 h) and lightning data exist.
+- **Icon rail** (left) opens one compact panel at a time: *Layers · 3D clouds · Time & source · View · Settings*. **Expert mode** (Settings) adds density, noise, cover threshold, ray steps, light steps and the depth-debug view.
+- **Status chip** (top right): data age and health. A click lists every data source with its last update and any error.
+- **Keyboard:** `?` help · Space play/pause · ← → frame · `L` live · `1`/`2`/`3` clouds off/relief/volume · `R`/`W`/`C` radar/wind/cities · Esc closes.
+- **Performance display** (Settings) shows FPS, CPU and GPU milliseconds. The app renders on demand: when nothing moves, the volumetric clouds refine over 16 frames and then the GPU idles.
+- The URL hash holds the camera position, so a view can be bookmarked. On phones the rail becomes a bottom tab bar with bottom-sheet panels.
 
 ## Optional: EUMETSAT raw data (Level-1C)
 
@@ -69,6 +67,7 @@ The result is a `l1c` cloud product for all of Europe:
 | `WV_POLL_SECONDS` | 120 | polling interval |
 | `WV_WIND_MODEL` | ecmwf_ifs025 | Open-Meteo model for wind (e.g. `icon_seamless`) |
 | `WV_RAW_INTERVAL_MINUTES` | 0 | automatic L1C processing interval (0 = on demand) |
+| `WV_CLOUD_PRODUCTS` | mtg | `mtg,msg` also ingests the 15-min Meteosat-10 product |
 | `WV_NO_BROWSER` | – | don't open the browser |
 
 ## Tests
@@ -89,6 +88,7 @@ The browser self-test is at http://127.0.0.1:8777/selftest.html.
 - [docs/RESEARCH.md](docs/RESEARCH.md): state-of-the-art programs, their data chains, visualisations and settings, with sources
 - [docs/DATA.md](docs/DATA.md): data sources, processing pipeline, file formats, licences and attribution
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): code layout and rendering techniques
+- [docs/ROADMAP.md](docs/ROADMAP.md): Rust/WebGPU assessment, performance work, status of open features
 
 ---
 
@@ -98,6 +98,7 @@ The browser self-test is at http://127.0.0.1:8777/selftest.html.
 
 **Bedienung:**
 - Ziehen dreht den Globus, das Mausrad zoomt, Ziehen mit der mittleren Maustaste neigt die Ansicht.
+- Die Leiste oben schaltet Ebenen (Wolken, Satellit, Radar, Blitze, Zellen, Wind, Städte); Rechtsklick öffnet deren Einstellungen. `?` zeigt alle Tastenkürzel.
 - Ein Klick auf den Globus zeigt Wolkenober- und -untergrenze, Niederschlag und Wind am Ort.
 - Leertaste spielt ab, die Pfeiltasten gehen Bild für Bild. „Live“ folgt dem neuesten Satellitenbild.
 - Links liegen alle Einstellungen. Die Sprache schaltest du oben rechts (DE/EN) oder unter „Sprache & Einheiten“ um.

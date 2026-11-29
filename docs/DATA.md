@@ -25,7 +25,7 @@ Each source runs in its own poller thread (`poller.py`), so a slow server never 
    - The grid is read from the file and flipped to north-up.
    - The observation time is about 8 min after the nominal slot, because Europe is scanned late in each cycle. The files' time units come in two styles; both are handled.
 2. **QC** (`process/qc.py`): removes isolated single-pixel speckle and fills cloudy pixels with unknown height (about 1 %) from the nearest cloud within 5 px, else 600 m (fog). Flags low coverage and implausible tops.
-3. **Cloud base** (`process/cloudbase.py`, heuristic v1): thickness by top-height class, with deep convection where tops are high and rough (5×5 standard deviation), a lower base under precipitation, and base ≥ ground + 100 m.
+3. **Cloud base** (`process/cloudbase.py`, heuristic v2; `meta.base_inputs` lists the extra inputs used): thickness by top-height class, with deep convection where tops are high and rough (5×5 standard deviation), a lower base where the DWD radar (analysis within 6 min) shows rain, and base ≥ ground + 100 m with ground heights from AWS terrain tiles (z6, built once per grid, `data/static/dem_*.npy`).
 4. **Parallax** (`process/parallax.py`):
    - Line of sight from the apparent ground point to the satellite (0° E, r = 42 164 km). The cloud-top point is C = P + (h / sin ε)·u, refined twice.
    - The shift per metre of height is cached per grid. Pixels are forward-splatted with the highest cloud winning, then holes are filled in 2 passes.

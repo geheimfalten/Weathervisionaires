@@ -77,5 +77,7 @@ def load_settings(**overrides) -> Settings:
             kw[field] = env[ek]
     if env.get("WV_NO_BROWSER"):
         kw["open_browser"] = False
+    if env.get("WV_CLOUD_PRODUCTS"):   # e.g. "mtg,msg" adds the 15-min Meteosat-10 product
+        kw["cloud_products"] = [p.strip() for p in env["WV_CLOUD_PRODUCTS"].split(",") if p.strip() in ("mtg", "msg")]
     kw.update(overrides)
     return Settings(**kw)

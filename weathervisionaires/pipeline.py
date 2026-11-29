@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import zipfile
 import logging
 from datetime import datetime, timezone
 
@@ -28,18 +29,34 @@ def iso(t: datetime) -> str:
 
 
 def process_cloud_file(store: Store, product: str, raw: bytes, url: str, sat_lon: float = 0.0,
-                       provider: str = "DWD Open Data") -> str:
+                       provider: str = "DWD Open Data", ground_fn=None, precip_fn=None) -> str:
+    """ground_fn(grid) -> ground height array or None; precip_fn(grid, obs_time) -> rain rate (mm/h) or None.
+    Both refine the cloud-base estimate (heuristic v2) when available."""
     obs = read_cth(raw)
+    ground = _safe(ground_fn, obs.grid)
+    precip = _safe(precip_fn, obs.grid, obs.obs_time)
     top, cloudy, q = qc.clean(obs.top, obs.cloudy, obs.valid)
-    base = cloudbase.estimate_base(top, cloudy)
+    base = cloudbase.estimate_base(top, cloudy, precip=precip, ground=ground)
     top_p, cloudy_p, src_index, pstats = parallax.apply(top, cloudy, obs.grid, sat_lon)
-    base_p = cloudbase.estimate_base(top_p, cloudy_p)
+    base_p = cloudbase.estimate_base(top_p, cloudy_p, precip=precip, ground=ground)
+    inputs = [n for n, v in (("dem", ground), ("radar", precip)) if v is not None]
     return save_cloud_frame(store, product, obs.grid, obs.nominal_time, obs.obs_time, top, base, cloudy,
                             top_p, base_p, cloudy_p, src_index, q, pstats,
                             provenance={"url": url, "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw),
                                         "institution": obs.attrs.get("institution", "EUMETSAT"),
                                         "source": obs.attrs.get("source", ""), "title": obs.attrs.get("title", ""),
-                                        "provider": provider})
+                                        "provider": provider},
+                            extra={"base_inputs": inputs})
+
+
+def _safe(fn, *args):
+    if fn is None:
+        return None
+    try:
+        return fn(*args)
+    except Exception as e:  # optional refinements must never block a frame
+        log.warning("optional input failed: %s", e)
+        return None
 
 
 def save_cloud_frame(store: Store, product: str, grid: Grid, nominal: datetime, observed: datetime,
@@ -48,9 +65,7 @@ def save_cloud_frame(store: Store, product: str, grid: Grid, nominal: datetime, 
     fid = fid_of(nominal)
     store.put_asset(product, fid, "field.png", encode.field_png(top, base, cloudy))
     store.put_asset(product, fid, "field_plx.png", encode.field_png(top_p, base_p, cloudy_p))
-    buf = io.BytesIO()
-    np.savez_compressed(
-        buf,
+    store.put_asset(product, fid, "arrays.npz", npz_fast(
         top=np.clip(np.nan_to_num(top), 0, 65535).astype(np.uint16),
         base=np.clip(base, 0, 65535).astype(np.uint16),
         cloudy=cloudy.astype(np.uint8),
@@ -58,8 +73,7 @@ def save_cloud_frame(store: Store, product: str, grid: Grid, nominal: datetime, 
         base_plx=np.clip(base_p, 0, 65535).astype(np.uint16),
         cloudy_plx=cloudy_p.astype(np.uint8),
         **pack_src_index(src_index),
-    )
-    store.put_asset(product, fid, "arrays.npz", buf.getvalue())
+    ))
     meta = {
         "schema": SCHEMA, "product": product, "fid": fid,
         "nominal_time": iso(nominal), "observation_time": iso(observed),
@@ -77,6 +91,17 @@ def save_cloud_frame(store: Store, product: str, grid: Grid, nominal: datetime, 
         meta.update(extra)
     store.put_meta(product, fid, meta)
     return fid
+
+
+def npz_fast(**arrays) -> bytes:
+    """Like np.savez_compressed, but with zlib level 1 (several times faster, files ~10 % larger).
+    Readable with np.load."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+        for name, arr in arrays.items():
+            with zf.open(f"{name}.npy", "w", force_zip64=True) as f:
+                np.lib.format.write_array(f, np.asanyarray(arr), allow_pickle=False)
+    return buf.getvalue()
 
 
 def pack_src_index(src_index: np.ndarray) -> dict[str, np.ndarray]:

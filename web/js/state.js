@@ -29,6 +29,7 @@ export const DEFAULTS = {
   basemap: "bluemarble",
   borders: true,
   cities: true,
+  cityMinPop: 500000,           // minimalist overlay: cities with at least this population
   atmosphere: true,
   lighting: "sun",              // sun | day
   quality: "medium",
@@ -38,11 +39,13 @@ export const DEFAULTS = {
   showFps: false,
   heightUnit: "m",              // m | ft
   speedUnit: "kmh",             // kmh | ms | kt
-  tempUnit: "c",
   windowHours: 12,
   playSpeed: 30,                // data minutes per second
   live: true,
   debug: 0,
+  expert: false,                // show advanced controls in the panels
+  lastCloudMode: "volume",      // restored when 3D clouds are switched back on
+  lastImagery: "geocolour",
 };
 
 function load() {

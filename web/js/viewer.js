@@ -18,6 +18,8 @@ export function createViewer(container, settings, { testMode = false } = {}) {
     sceneModePicker: false, navigationHelpButton: false, fullscreenButton: false, infoBox: false,
     selectionIndicator: false, scene3DOnly: true, showRenderLoopErrors: false,
     msaaSamples: 4,
+    // render on demand: the GPU idles while nothing changes (main.js requests frames for animations)
+    requestRenderMode: true, maximumRenderTimeChange: Infinity,
     contextOptions: { requestWebgl1: false, webgl: { preserveDrawingBuffer: testMode, alpha: false } },
   });
   const scene = viewer.scene;

@@ -94,9 +94,26 @@ These are the facts, decisions and pitfalls someone (human or AI) needs before c
     - Rays intersect ellipsoid-scaled shells. A sphere would be about 5 km off.
     - Jitter is white noise, because interleaved-gradient noise produced diagonal stripes.
     - Steps are adaptive: 0.5× near the cloud layer and 1.6× in empty air. The shell top comes from the frame's `top_max` from the catalog; the full 15.3 km gave too long rays and speckle.
+  - **Accumulation stage** (between march and composite; progressive refinement, no reprojection):
+    - While camera, data, light and settings are unchanged (`Volume.update` builds a key), each frame adds one sample to the running mean: `mix(history, current, 1/(n+1))`.
+    - Each sample uses a different ray start (white noise + golden-ratio rotation by `u_seed`) and a sub-pixel Halton jitter.
+    - After `MAX_ACCUM` = 16 the march early-outs (`u_skip`), and the accumulation keeps the history (`u_w = 0`).
+    - Stage outputs do **not** persist between frames (Cesium reuses framebuffers), so `postRender` copies the accumulation output into our own history texture. `gpu.copyTexture` uses `blitFramebuffer` and restores READ/DRAW framebuffer bindings and the scissor test, because Cesium caches GL state.
+    - `scene.postProcessStages.getOutputTexture(name)` works for stages nested in a composite.
+    - The noise drift over time was removed on purpose: an animated `u_time` would reset accumulation every frame.
+  - **Empty-space skipping:** field textures have mipmaps. The march reads `textureLod(…, 4.0).g` (≈50 km block cover) and takes 3× steps through empty blocks. All other field reads use `textureLod(…, 0.0)`: implicit LOD inside loops is undefined.
   - **Composite stage:**
-    - Stage outputs are NEAREST-sampled, so it does a 4×4 Gaussian-weighted upsample with `texelFetch`.
+    - Stage outputs are NEAREST-sampled, so it does a 4×4 Gaussian-weighted upsample with `texelFetch`. The kernel narrows as accumulation converges (`u_sharp`).
     - Then `cloud + scene·(1 − α)`.
+- **Render on demand:**
+  - `requestRenderMode: true`; the animator in `main.js` calls `scene.requestRender()` only while something animates: playback, wind, lightning, drape fades, pending uploads, accumulation.
+  - Everything that changes state must request a render. Settings changes do this globally (`settings.on("*")`).
+  - Code in `preRender` only runs when a frame renders. Loops waiting on it (e.g. "loading finished") must request renders themselves.
+- **City overlay:** DOM labels, not Cesium labels.
+  - They stay crisp and are always above the post-processed clouds; Cesium labels get composited under the volumetric clouds.
+  - Labels are decluttered in screen space by population each time the camera changes, in `postRender`.
+  - Data: Natural Earth 10m populated places (`pop_max ≥ 500 000`, box 30–72° N / 30° W–45° E) gives 186 cities, including `name_de`.
+- **Lightning:** a `Primitive` with `PrimitiveType.POINTS`, `st` = (phase, intensity) and a custom `Appearance` with additive blending. The flicker runs in the vertex shader with a `u_time` uniform.
   - **Shader errors stop Cesium's render loop.** `viewer.js` uses `showRenderLoopErrors: false` plus a `renderError` listener. It switches to relief mode, shows a status message and restarts the loop.
 - **Exaggeration:** one factor drives `scene.verticalExaggeration` (terrain) and all our heights (clouds, cells, lightning, wind, city labels).
 - **No double clouds:** in 3D modes the ground shows a cloud-free base map. The satellite image only colours the clouds.
@@ -109,19 +126,31 @@ These are the facts, decisions and pitfalls someone (human or AI) needs before c
   - Frame ids avoid colons: `20261129T1150Z`.
 - **Browser caching:** static files are served with `Cache-Control: no-cache` so edited JS is picked up. A stale `glsl.js` once hid a fix.
 - **localStorage persistence:** settings persist in localStorage, so a forced fallback (e.g. `cloudMode = relief` after a render error) also persists. Use the "Reset all settings" button or `localStorage.clear()`.
-- **Hidden browser pane:** an embedded or hidden browser pane is throttled to about 1 fps, so measure FPS only in a visible window.
+- **Hidden browser pane:** an embedded or hidden browser pane is throttled to about 1 fps, and **GPU timer queries there are meaningless** (140 ms GPU with clouds off). Measure FPS and GPU ms only in a visible window. In a hidden pane, one 96-step volume frame measured about 54 ms GPU; treat that as an upper bound.
+- **Key handlers:** `e.target` can be `window`/`document` (no `.closest`); check `instanceof Element` first.
+- **Server log:** `data/server.log` (rotating). An exit because the port is in use is logged with a hint. Earlier unexplained exits (code 4) happened when the hosting session changed folders, not from app errors.
+- **Cloud base v2:**
+  - `process/dem.py` builds ground heights from AWS terrarium z6 tiles once per grid (about 80 tiles), cached in `data/static/dem_<hash>.npy`.
+  - `Poller.radar_for` uses the radar analysis within 6 min. Both are optional: failures only log a warning.
+  - `meta.base_inputs` records what was used.
+- **Frame processing time:** about 3.2–3.6 s, after a one-time 3 s for the parallax shift table per process.
+  - Reuse one distance transform for top and base.
+  - `npz_fast` (zlib level 1) instead of `np.savez_compressed`.
+  - PNG level 3.
 
 ## 6. Testing
 
-- `python -m pytest`: 36 offline tests with synthetic NetCDF/HDF5/XML and fake HTTP sessions.
+- `python -m pytest`: 43 offline tests with synthetic NetCDF/HDF5/XML/PNG and fake HTTP sessions (including cities, DEM, radar-on-grid, base v2).
 - `python -m pytest -m live`: real DWD and EUMETView servers.
-- `/selftest.html`: browser tests for terrarium decoding, frame bracketing and wind time lookup.
-- **Debug handle:** `window.__wv` (`ready`, `errors`, `viewer.errors`, `fields`, `volume`, `measureFps(ms)`, `gl`). `?test=1` keeps the drawing buffer for screenshots.
+- `/selftest.html`: 10 browser tests (terrarium decoding, frame bracketing, wind hour bracket, timeline lanes, label overlap, city file).
+- **Debug handle:** `window.__wv` (`ready`, `errors`, `viewer.errors`, `fields`, `volume` (`.n` accumulation), `cities.visibleLabels()`, `shell`, `probes`, `hud`, `measureFps(ms)`, `gl`). `?test=1` keeps the drawing buffer for screenshots and skips the first-run hints.
 
 ## 7. Open ends / ideas
 
+See `docs/ROADMAP.md` for the full list. Most important:
 - Run the raw L1C job once with real credentials and check satpy output orientation, and the bias against DWD heights.
 - CTH datum (MSL vs AGL): check low stratus against the Alps.
+- Measure FPS and GPU ms in a visible window. Next performance candidates: precomputed sun-shadow texture, temporal reprojection while moving.
 - 3D radar volume from `radar/sites/sweep_vol_z` (17 sites, ODIM): deferred by the user until the core is stable.
 - MTG-I2 rapid scan (2.5 min over Europe), once operational.
-- Temporal reprojection (TAA) for the volumetric pass would allow fewer steps.
+- Rust only as an optional backend accelerator; WebGPU for higher-fidelity rendering (see ROADMAP).

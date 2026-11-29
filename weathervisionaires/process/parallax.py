@@ -71,7 +71,9 @@ def apply(top: np.ndarray, cloudy: np.ndarray, grid: Grid, sat_lon: float = 0.0,
     ok = (dr >= 0) & (dr < ny) & (dc >= 0) & (dc < nx)
     src, dr, dc = src[ok], dr[ok], dc[ok]
     dst = dr * nx + dc
-    order = np.lexsort((h.flat[src], dst))     # by destination, then height ascending
+    # one integer sort key: destination, then height (metres, 15 bits) ascending -> last per destination wins
+    key = dst * 32768 + np.clip(h.flat[src], 0, 32767).astype(np.int64)
+    order = np.argsort(key)
     dst_sorted, src_sorted = dst[order], src[order]
     last = np.ones(len(dst_sorted), dtype=bool)
     last[:-1] = dst_sorted[1:] != dst_sorted[:-1]
@@ -90,30 +92,36 @@ def apply(top: np.ndarray, cloudy: np.ndarray, grid: Grid, sat_lon: float = 0.0,
         n = sum(pad[1 + dy:1 + dy + ny, 1 + dx:1 + dx + nx]
                 for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dy, dx) != (0, 0))
         holes = (~hit) & (n >= 5)
-        if not holes.any():
+        hr, hc = np.nonzero(holes)
+        if not len(hr):
             break
-        # take the highest neighbour's source
-        best = np.full((ny, nx), -1, dtype=np.int64)
-        best_h = np.full((ny, nx), -1.0)
+        # only the hole pixels: take the source of the highest neighbour
         pad_src = np.pad(src_index, 1, constant_values=-1)
+        hflat = h.ravel()
+        best = np.full(len(hr), -1, dtype=np.int64)
+        best_h = np.full(len(hr), -1.0)
         for dy in (-1, 0, 1):
             for dx in (-1, 0, 1):
                 if (dy, dx) == (0, 0):
                     continue
-                s = pad_src[1 + dy:1 + dy + ny, 1 + dx:1 + dx + nx]
-                hs = np.where(s >= 0, h.ravel()[np.maximum(s, 0)], -1.0)
+                s = pad_src[hr + 1 + dy, hc + 1 + dx]
+                hs = np.where(s >= 0, hflat[np.maximum(s, 0)], -1.0)
                 better = hs > best_h
-                best = np.where(better, s, best)
-                best_h = np.where(better, hs, best_h)
-        src_index = np.where(holes, best, src_index)
-        filled += int(holes.sum())
+                best[better] = s[better]
+                best_h[better] = hs[better]
+        src_index[hr, hc] = best
+        filled += len(hr)
 
     has = src_index >= 0
     top_c = np.zeros_like(top, dtype=np.float32)
     top_c[has] = h.ravel()[src_index[has]]
     top_c[~np.isfinite(top)] = np.nan
     cloudy_c = has
-    moved = np.hypot(h.flat[src] * kr.flat[src], h.flat[src] * kc.flat[src]) * grid.dlat * 111.32 if len(src) else np.zeros(1)
+    if len(src):
+        lat = grid.north - (rows[ok] + 0.5) * grid.dlat
+        north_km = h.flat[src] * kr.flat[src] * grid.dlat * 111.32
+        east_km = h.flat[src] * kc.flat[src] * grid.dlon * 111.32 * np.cos(np.radians(lat))
+        moved = np.hypot(north_km, east_km)
     stats = {"shift_km_p50": round(float(np.percentile(moved, 50)), 2) if len(src) else 0.0,
              "shift_km_max": round(float(moved.max()), 2) if len(src) else 0.0,
              "holes_filled": filled, "sat_lon": sat_lon}
