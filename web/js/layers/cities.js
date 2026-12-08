@@ -2,6 +2,7 @@
 // Labels are decluttered in screen space by population; a city whose label does not fit keeps its dot.
 import * as Cesium from "cesium";
 import { boxesOverlap, project } from "../project.js";
+import { ICON, tempColor } from "./zones.js";
 
 export const TIERS = [5e6, 1e6, 0];   // t1 >= 5 M, t2 >= 1 M, t3 >= 500 k
 const tier = (pop) => (pop >= TIERS[0] ? 1 : pop >= TIERS[1] ? 2 : 3);
@@ -36,15 +37,33 @@ export class Cities {
     this.configure({});
   }
 
+  // weatherAt(lat, lon) -> {temp, cls} or null; null function = plain names
+  setWeather(weatherAt) { this.weatherAt = weatherAt; this._relabel(); this._dirty = true; this.viewer.scene.requestRender(); }
+
+  _relabel() {
+    for (const c of this.items) {
+      c.label.textContent = this.lang === "de" ? c.de : c.en;
+      const w = this.weatherAt && this.weatherAt(c.lat, c.lon);
+      if (w) {
+        const b = document.createElement("b");
+        b.textContent = `${w.temp}°`;
+        b.style.background = tempColor(w.temp);
+        b.style.color = w.temp <= -8 || w.temp >= 24 ? "#fff" : "#111";
+        c.label.append(" ", b, ICON[w.cls] ? ` ${ICON[w.cls]}` : "");
+      }
+      c.width = 0;
+    }
+  }
+
   configure({ show = this.visible, minPop = this.minPop, lang = this.lang, exag = this.exag }) {
     const relabel = lang !== this.lang || !this.items[0]?.label.textContent;
     Object.assign(this, { visible: show, minPop, lang, exag });
     this.el.classList.toggle("hidden", !show);
     for (const c of this.items) {
-      if (relabel) { c.label.textContent = lang === "de" ? c.de : c.en; c.width = 0; }
       // a little above the ellipsoid so the label sits on lowland terrain even with exaggeration
       c.pos = Cesium.Cartesian3.fromDegrees(c.lon, c.lat, 150 * exag);
     }
+    if (relabel) this._relabel();
     this._dirty = true;
     this.viewer.scene.requestRender();
   }

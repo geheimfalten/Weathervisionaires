@@ -33,7 +33,8 @@ Manual start: `.\.venv\Scripts\python -m weathervisionaires [--port 8777] [--no-
 ## Using it
 
 - **Mouse:** drag to rotate, wheel to zoom, middle-drag or Ctrl + drag to tilt.
-- **Quick layer bar** (top): Clouds · Satellite · Radar · Lightning · Cells · Wind · Cities. A click toggles; right-click or long-press opens that layer's settings.
+- **Start profile "Weather overview":** false-colour temperature (with a 0 °C line) and zones for rain, snowfall, freezing rain, thunderstorms, severe gusts and fog (DWD ICON-EU, hourly), event-coloured 3D clouds, city temperatures and official DWD warnings. Switch profiles, or what the app starts with, under *View*.
+- **Quick layer bar** (top): Zones · Clouds · Satellite · Radar · Lightning · Cells · Wind · Cities. A click toggles; right-click or long-press opens that layer's settings.
 - **Click the globe** for an anchored card with cloud top and base, rain rate, lightning nearby, the nearest storm cell and wind at all levels. Pin up to 3 cards to compare places; they update when the time changes.
 - **Cities:** a minimalist overlay of the 186 cities with ≥ 500 000 inhabitants (Natural Earth), decluttered by population, in German or English. The minimum size is adjustable.
 - **Timeline:** ▶ plays (it waits for frames to load), ⏮ ⏭ step, speed chips ½× to 4×, **Live** follows the newest image and shows its age. Coloured lanes show where satellite clouds, radar, radar nowcast (yellow, up to +2 h) and lightning data exist.

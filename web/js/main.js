@@ -11,6 +11,7 @@ import { Cells } from "./layers/cells.js";
 import { Cities } from "./layers/cities.js";
 import { Lightning } from "./layers/lightning.js";
 import { Wind } from "./layers/wind.js";
+import { Warnings, ZoneValues } from "./layers/zones.js";
 import { settings } from "./state.js";
 import { setTerrain } from "./terrain.js";
 import { Timeline } from "./timeline.js";
@@ -75,10 +76,15 @@ async function main() {
   const fields = new TextureTrack(scene, { maxTextures: 12, mipmap: true });
   const colors = new TextureTrack(scene, { maxTextures: 8 });
   const rain = new TextureTrack(scene, { maxTextures: 6, maxGapMin: 8, prefetch: 1 });
+  const zones = new TextureTrack(scene, { maxTextures: 4, maxGapMin: 95, prefetch: 0 });
+  const zoneValues = new ZoneValues();
+  const warnings = new Warnings(viewer, document.getElementById("warnings"));
   const relief = new Relief(viewer);
   const volume = new Volume(viewer);
   const satDrape = new SatelliteDrape(viewer);
   const radarDrape = new ImageDrape(viewer);
+  const zonesDrape = new ImageDrape(viewer);
+  zonesDrape.sw.insertIndex = () => 1;          // directly on the base map, below radar and borders
   const lightning = new Lightning(viewer);
   const cells = new Cells(viewer);
   const wind = new Wind(viewer);
@@ -88,14 +94,14 @@ async function main() {
   const fps = fpsMeter(scene);
   let forceRender = 0;
   Object.assign(W, {
-    fields, colors, rain, relief, volume, timeline,
+    zones, zoneValues, warnings, fields, colors, rain, relief, volume, timeline,
     // measuring FPS needs continuous rendering (render-on-demand would otherwise idle)
     measureFps: async (ms = 5000) => { forceRender++; try { return await fps.measure(ms); } finally { forceRender--; } },
   });
   legend.init().then(() => renderLegend());
 
-  let catalog = null, grid = null, rainGrid = null, health = null;
-  const lists = { clouds: [], radar: [], lightning: [], cells: [] };
+  let catalog = null, grid = null, rainGrid = null, zonesGrid = null, health = null;
+  const lists = { clouds: [], radar: [], lightning: [], cells: [], zones: [] };
   const current = { flashes: [], cells: null, flashFid: null };
 
   viewer.onRenderError = () => {
@@ -127,6 +133,9 @@ async function main() {
       relief.build(grid);
     }
     if (!rainGrid && lists.radar.length) rainGrid = (await api.json("radar", lists.radar[0].fid, "meta.json")).grid;
+    lists.zones = (P.zones || []).map((f) => ({ ...f, t: toMs(f.time) }));
+    zones.setFrames(lists.zones, (fid) => api.asset("zones", fid, "cloud.png"));
+    if (!zonesGrid && lists.zones.length) zonesGrid = (await api.json("zones", lists.zones[0].fid, "meta.json")).grid;
     const obs = lists.clouds.map((f) => f.t);
     const showRadar = settings.get("radar");
     timeline.setRange({
@@ -191,6 +200,23 @@ async function main() {
         const snapped = new Date(Math.floor(Math.min(tt, Date.now() - 20 * 60000) / p) * p).toISOString().replace(".000", "");
         satDrape.update(im.layer, snapped, s.imageryOpacity);
       } else satDrape.update(null);
+      // temperature + event zones, city temperatures, warnings
+      const zf = nearest(lists.zones, tt, 95);
+      zonesDrape.update(s.zones && zf && zonesGrid ? api.asset("zones", zf.fid, "color.png") : null, zonesGrid, s.zonesOpacity);
+      if (zf && zonesGrid) {
+        const fresh = await zoneValues.load(api.asset("zones", zf.fid, "value.png"), zonesGrid).catch(() => false);
+        if (fresh || current.cityWeather !== s.zones) {
+          current.cityWeather = s.zones;
+          cities.setWeather(s.zones ? (lat, lon) => zoneValues.at(lat, lon) : null);
+        }
+      }
+      const wKey = `${s.warnings}|${Math.floor(tt / 600000)}|${(health && health.now) || ""}`;
+      if (wKey !== current.warnKey) {
+        current.warnKey = wKey;
+        if (s.warnings) current.warnings = await fetch("api/warnings").then((r) => r.json()).catch(() => current.warnings || []);
+        warnings.set({ data: current.warnings || [], visible: s.warnings, t: tt });
+        renderLegend();
+      }
       // radar drape
       const rf = s.radar ? nearest(lists.radar, tt, 6) : null;
       radarDrape.update(rf && rainGrid ? api.asset("radar", rf.fid, "drape.png") : null, rainGrid, s.radarOpacity);
@@ -243,6 +269,7 @@ async function main() {
     fields.update(tt, playing ? 5 : 2);
     colors.update(tt, playing ? 4 : 2);
     rain.update(tt);
+    if (s.cloudColor === "zones") zones.update(tt);
     if (s.lighting === "day") {
       const c = viewer.camera.positionWC;
       const up = Cesium.Cartesian3.normalize(c, new Cesium.Cartesian3());
@@ -257,8 +284,8 @@ async function main() {
     lastCam = camKey;
     const mode = s.cloudMode;
     relief.show = mode === "relief";
-    if (mode === "relief") relief.update({ fields, colors, exag: s.exaggeration, alpha: s.reliefAlpha, threshold: s.coverThreshold, colorMode: s.cloudColor });
-    if (mode === "volume") { volume.ensure(s.resScale); volume.update({ fields, colors, rain, rainGrid, grid, s, moving }); }
+    if (mode === "relief") relief.update({ fields, colors, exag: s.exaggeration, alpha: s.reliefAlpha * (s.cloudColor === "zones" ? 0.5 : 1), threshold: s.coverThreshold, colorMode: s.cloudColor });
+    if (mode === "volume") { volume.ensure(s.resScale); volume.update({ fields, colors, rain, rainGrid, zones, zonesGrid, grid, s, moving }); }
     volume.enabled = mode === "volume" && fields.current.ready;
     lightning.animate();
     if (s.wind) wind.animate(s.windSpeed);
@@ -289,8 +316,8 @@ async function main() {
   settings.on("cloudMode", (v) => { if (v !== "off") settings.set("lastCloudMode", v); });
   settings.on("imagery2d", (v) => { if (v !== "off") settings.set("lastImagery", v); });
   settings.on(["parallax", "product", "nowcast", "radar", "lightning"], () => { grid = null; fieldPixelsKey = null; refreshCatalog(); });
-  settings.on(["imagery2d", "imageryOpacity", "radarOpacity", "cells", "cellLabels", "wind", "windLevel", "windLines"], () => updateLayers(timeline.t, true));
-  settings.on(["cloudColor", "cloudMode", "radar", "wind", "heightUnit", "speedUnit"], () => renderLegend());
+  settings.on(["zones", "zonesOpacity", "warnings", "imagery2d", "imageryOpacity", "radarOpacity", "cells", "cellLabels", "wind", "windLevel", "windLines"], () => updateLayers(timeline.t, true));
+  settings.on(["zones", "warnings", "cloudColor", "cloudMode", "radar", "wind", "heightUnit", "speedUnit"], () => renderLegend());
   settings.on(["heightUnit", "speedUnit", "parallax"], () => probes.refreshAll());
   settings.on("windowHours", () => refreshCatalog());
   settings.on("showFps", (v) => hud.setVisible(v));
@@ -305,7 +332,8 @@ async function main() {
   });
   function renderLegend() {
     legend.render({ cloudColor: settings.get("cloudColor"), cloudMode: settings.get("cloudMode"), radar: settings.get("radar"),
-      wind: settings.get("wind"), windBins: Wind.legend() });
+      wind: settings.get("wind"), windBins: Wind.legend(), zones: settings.get("zones"),
+      warnings: settings.get("warnings") ? warnings.active() : [] });
   }
 
   // --- shell, probes, HUD ----------------------------------------------------------------------
@@ -328,6 +356,7 @@ async function main() {
 
   const probes = new Probes(viewer, document.getElementById("probes"), {
     time: () => timeline.t,
+    zoneAt: (lat, lon) => zoneValues.at(lat, lon),
     plx: () => settings.get("parallax"),
     lightningNear: (lat, lon) => (settings.get("lightning")
       ? current.flashes.filter((f) => distanceKm(lat, lon, f.lat, f.lon) <= 20).reduce((n, f) => n + (f.n || 1), 0) : null),

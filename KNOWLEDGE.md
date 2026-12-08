@@ -79,6 +79,10 @@ These are the facts, decisions and pitfalls someone (human or AI) needs before c
   - The cover channel decides visibility.
 - **`arrays.npz`:** stores full-resolution values for the probe. The parallax source map is stored as int8 row/col offsets (`pack_src_index`) to keep frames small (about 9 MB per cloud frame in total).
 
+- **Weather zones** (`process/zones.py`, `sources/icon.py`): ICON-EU from the v1 feed `nwp/v1/m/icon-eu/p/<PARAM>/r/<run>/s/PT###H00M.grib2` (uncompressed GRIB2, native triangular grid, ~1 MB; needs `eccodes`). The legacy `nwp/icon-eu/grib` paths are gone (checked 8 Dec 2026). Cell positions come from CLAT/CLON; the nearest-cell index is cached in `data/static/icon_eu_index.npy`. Gusts at step 0 are empty, so use step >= 1. Zone colours exist twice: `zones.py` and `web/js/layers/zones.js`.
+- **Cloud colour "zones":** the shader treats any non-white colour in `cloud.png` as an event; plain clouds are drawn as a 38 % veil so the temperature map stays readable.
+- **Start profile:** `settings.startProfile` (default `weather`) overrides stored settings on every load (`PROFILES` in `config.js`); `last` keeps them.
+
 ## 4. Rendering decisions (CesiumJS 1.147)
 
 - **Loading Cesium:** import map `"cesium"` → `cdn.jsdelivr.net/npm/cesium@1.147.0/Build/Cesium/index.js` (ES module), with `window.CESIUM_BASE_URL` set before it. **Pin the version.** The code uses private APIs.
@@ -146,9 +150,9 @@ These are the facts, decisions and pitfalls someone (human or AI) needs before c
 
 ## 6. Testing
 
-- `python -m pytest`: 45 offline tests with synthetic NetCDF/HDF5/XML/PNG and fake HTTP sessions (including cities, DEM, radar-on-grid, base v2).
+- `python -m pytest`: 50 offline tests with synthetic NetCDF/HDF5/XML/PNG and fake HTTP sessions (including cities, DEM, radar-on-grid, base v2).
 - `python -m pytest -m live`: real DWD and EUMETView servers.
-- `/selftest.html`: 11 browser tests (terrarium decoding, frame bracketing, wind hour bracket, timeline lanes, label overlap, city file).
+- `/selftest.html`: 13 browser tests (terrarium decoding, frame bracketing, wind hour bracket, timeline lanes, label overlap, city file).
 - **Debug handle:** `window.__wv` (`ready`, `errors`, `viewer.errors`, `fields`, `volume` (`.n` accumulation), `cities.visibleLabels()`, `shell`, `probes`, `hud`, `measureFps(ms)`, `gl`). `?test=1` keeps the drawing buffer for screenshots and skips the first-run hints.
 
 ## 7. Open ends / ideas

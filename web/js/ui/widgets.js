@@ -2,6 +2,7 @@
 import * as Cesium from "cesium";
 import { api } from "../api.js";
 import { locale, t } from "../i18n.js";
+import { COLOR, ICON, tempColor } from "../layers/zones.js";
 import { project } from "../project.js";
 import { settings } from "../state.js";
 import { ICONS } from "./icons.js";
@@ -69,6 +70,12 @@ export class Probes {
     try { d = await api.probe(p.lat, p.lon, new Date(this.ctx.time()).toISOString(), this.ctx.plx()); } catch (e) { d = { error: e.message }; }
     if (id !== p.req || !p.card.isConnected) return;
     const rows = [];
+    const z = this.ctx.zoneAt(p.lat, p.lon);
+    if (z) {
+      rows.push(`<tr><td>${t("probe.temp")}</td><td><b>${z.temp} °C</b></td></tr>`);
+      if (z.cls !== "none") rows.push(`<tr><td>${t("probe.weather")}</td><td>${ICON[z.cls] || ""} ${t(`zones.${z.cls}`)}</td></tr>`);
+      rows.push(`<tr><td>${t("probe.gust")}</td><td>${fmtSpeed(z.gust)}</td></tr>`);
+    }
     if (d.clouds && d.clouds.row !== undefined) {
       rows.push(`<tr class="sec"><td colspan="2">${t("probe.satellite")} · ${new Date(d.clouds.time).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })}</td></tr>`);
       if (d.clouds.cloudy) {
@@ -128,8 +135,31 @@ const INFRA_GRAD = "linear-gradient(90deg, #5a5a5a, #c8c8c8 50%, #3399ff 54%, #1
 export class Legend {
   constructor(el) { this.el = el; this.radar = null; }
   async init() { try { this.radar = await (await fetch("api/legend/radar")).json(); } catch { this.radar = null; } }
-  render({ cloudColor, cloudMode, radar, wind, windBins }) {
+  render({ cloudColor, cloudMode, radar, wind, windBins, zones, warnings }) {
     const parts = [];
+    if (warnings && warnings.length) {
+      const by = new Map();
+      for (const w of warnings) { const e = by.get(w.event) || { ...w, n: 0 }; e.n += w.n; by.set(w.event, e); }
+      const list = [...by.values()].slice(0, 5);
+      const box = document.createElement("div");
+      for (const w of list) {
+        const row = document.createElement("div");
+        row.className = "row-i";
+        const sw = document.createElement("i");
+        sw.style.background = `rgb(${w.color.trim().split(/\s+/).join(",")})`;
+        row.append(sw, w.event);
+        box.append(row);
+      }
+      parts.push(`<div class="leg wide"><div class="t">⚠ ${t("legend.warnings")}</div>${box.innerHTML}${by.size > 5 ? `<div class="t">+${by.size - 5}</div>` : ""}</div>`);
+    }
+    if (zones) {
+      const ts = [-20, -10, -5, -0.5, 0.5, 5, 10, 15, 20, 25, 30, 35];
+      parts.push(`<div class="leg wide"><div class="t">${t("legend.zones")}</div>
+        <div class="cls">${Object.keys(COLOR).map((k) => `<div class="row-i"><i style="background:${COLOR[k]}"></i>${ICON[k]} ${t(`zones.${k}`)}</div>`).join("")}</div>
+        <div class="t">${t("legend.temp")}</div>
+        <div class="bar" style="background:linear-gradient(90deg, ${ts.map((v) => `${tempColor(v)} ${((v + 20) / 55) * 100}%`).join(",")})"></div>
+        <div class="lbl">${[-20, -10, 0, 10, 20, 35].map((v) => `<span style="left:${((v + 20) / 55) * 100}%">${v}°</span>`).join("")}</div></div>`);
+    }
     if (cloudMode !== "off" && (cloudColor === "height" || cloudColor === "infra")) {
       parts.push(`<div class="leg" tabindex="0"><div class="t">${t("legend.height")}</div><div class="bar" style="background:${cloudColor === "height" ? HEIGHT_GRAD : INFRA_GRAD}"></div>
         <div class="lbl"><span>0</span><span>${fmtHeight(4000)}</span><span>${fmtHeight(8000)}</span><span>${fmtHeight(13000)}</span></div></div>`);

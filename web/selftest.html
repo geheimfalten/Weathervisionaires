@@ -50,6 +50,11 @@
   const hb = hourBracket(["2026-11-29T12:00Z", "2026-11-29T13:00Z"], Date.parse("2026-11-29T12:30Z"));
   check("wind hour interpolation bracket", hb.i0 === 0 && hb.i1 === 1 && Math.abs(hb.f - 0.5) < 1e-9);
 
+  const { decodeZone, tempColor } = await import("./js/layers/zones.js");
+  const z = decodeZone(88, 3, 40);
+  check("zone value decode", z.temp === -12 && z.cls === "snow" && z.gust === 10 && decodeZone(0, 0, 0) === null);
+  check("temperature colour clamps", tempColor(-60) === "rgb(91,42,134)" && tempColor(60) === "rgb(107,15,26)");
+
   const cities = await (await fetch("data/cities500k.json")).json();
   check("cities file: >= 180 rows, all >= 500k", cities.length >= 180 && cities.every((c) => c[4] >= 500000));
 

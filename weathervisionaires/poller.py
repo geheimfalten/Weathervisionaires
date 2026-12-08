@@ -16,10 +16,12 @@ from .config import Settings
 from .decode import konrad3d, odim
 from .process import cloudbase
 from .process import lightning as lightning_proc
+from .process import zones as zones_proc
 from .process.dem import DemCache
 from .process import radar as radar_proc
 from .sources import dwd, openmeteo
 from .sources.eumetview import EumetView
+from .sources.icon import IconEU
 from .store import Store, fid_of, time_of
 
 log = logging.getLogger(__name__)
@@ -36,6 +38,8 @@ class Poller:
         self.http = session
         self.ev = EumetView(session)
         self.dem = DemCache(settings.data_dir, session)
+        self.icon = IconEU(session, settings.data_dir, zones_proc.GRID)
+        self.warnings: list[dict] = []
         self.status: dict[str, dict] = {}
         self._stop = threading.Event()
         self._wakes: dict[str, threading.Event] = {}
@@ -56,6 +60,9 @@ class Poller:
             t["lightning"] = (self.task_lightning, max(p, 150))
         if self.s.wind_enabled:
             t["wind"] = (self.task_wind, 1800)
+        if self.s.zones_enabled:
+            t["zones"] = (self.task_zones, 300)
+            t["warnings"] = (self.task_warnings, 300)
         t["prune"] = (self.task_prune, 900)
         return t
 
@@ -266,6 +273,50 @@ class Poller:
         for old in frames[:-1]:  # keep the latest two runs
             self.store.update_meta("wind", old, pinned=False)
         return {"times": len(w["times"])}
+
+    def task_zones(self) -> dict:
+        """Hourly temperature and event zones, 6 h back to 3 h ahead, hours nearest to now first."""
+        now = utcnow().replace(minute=0, second=0, microsecond=0)
+        runs = self.icon.runs()
+        done = 0
+        for off in (0, 1, -1, -2, 2, -3, -4, 3, -5, -6):
+            t = now + timedelta(hours=off)
+            fid = fid_of(t)
+            have = (self.store.meta("zones", fid) or {}).get("run", "")
+            # gusts are a maximum over the hour before, so a run's step 0 has none: use step >= 1
+            for run in [r for r in reversed(runs) if r < t and t - r <= timedelta(hours=48)][:3]:
+                if pipeline.iso(run) <= have or (have and off < 0):
+                    break
+                f = self.icon.fields(run, int((t - run).total_seconds() // 3600))
+                if f is None:
+                    continue            # run still being uploaded: use the one before
+                self.save_zones(t, run, f)
+                done += 1
+                break
+            if self._stop.is_set():
+                break
+        return {"processed": done}
+
+    def save_zones(self, t: datetime, run: datetime, f: dict) -> None:
+        fid, temp = fid_of(t), f["T_2M"] - 273.15
+        valid = np.isfinite(temp)
+        cls = zones_proc.classify(f["WW"], f["VMAX_10M"], f["H_SNOW"])
+        cls[~valid] = 0
+        self.store.put_asset("zones", fid, "color.png", zones_proc.color_png(temp, cls, valid))
+        self.store.put_asset("zones", fid, "cloud.png", zones_proc.cloud_png(cls))
+        self.store.put_asset("zones", fid, "value.png", zones_proc.value_png(temp, cls, f["VMAX_10M"], valid))
+        self.store.put_meta("zones", fid, {
+            "product": "zones", "fid": fid, "time": pipeline.iso(t), "run": pipeline.iso(run),
+            "grid": zones_proc.GRID.to_json(), "assets": ["color", "cloud", "value"], "classes": zones_proc.CLASS_NAMES,
+            "provenance": {"provider": "DWD Open Data", "model": "ICON-EU"}})
+
+    def task_warnings(self) -> dict:
+        r = self.http.get("https://maps.dwd.de/geoserver/dwd/ows", timeout=90, params={
+            "service": "WFS", "version": "2.0.0", "request": "GetFeature", "typeName": "dwd:Warnungen_Gemeinden_vereinigt",
+            "outputFormat": "application/json", "propertyName": "EVENT,SEVERITY,HEADLINE,ONSET,EXPIRES,EC_AREA_COLOR"})
+        r.raise_for_status()
+        self.warnings = zones_proc.cluster_warnings(r.json().get("features", []))
+        return {"markers": len(self.warnings)}
 
     def task_prune(self) -> dict:
         return {"removed": self.store.prune(self.s.retention_hours)}

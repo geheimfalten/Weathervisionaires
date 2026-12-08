@@ -1,3 +1,5 @@
+import { PROFILES } from "./config.js";
+
 // Observable settings store, persisted in localStorage (per browser).
 const KEY = "weathervisionaires.settings.v1";
 
@@ -46,14 +48,19 @@ export const DEFAULTS = {
   expert: false,                // show advanced controls in the panels
   lastCloudMode: "volume",      // restored when 3D clouds are switched back on
   lastImagery: "geocolour",
+  zones: true,                  // false-colour temperature + event zones
+  zonesOpacity: 0.8,
+  warnings: true,               // official DWD warnings
+  startProfile: "weather",      // weather | natural | last (keep whatever was set before)
 };
 
 function load() {
   try {
     const raw = localStorage.getItem(KEY);
-    return raw ? { ...DEFAULTS, ...JSON.parse(raw) } : { ...DEFAULTS };
+    const v = { ...DEFAULTS, ...(raw ? JSON.parse(raw) : {}) };
+    return { ...v, ...(PROFILES[v.startProfile] || {}) };
   } catch {
-    return { ...DEFAULTS };
+    return { ...DEFAULTS, ...PROFILES.weather };
   }
 }
 

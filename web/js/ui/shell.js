@@ -1,6 +1,6 @@
 // Interface shell: icon rail with flyout panels, quick layer bar, help overlay and first-run hints.
 // Panels are declared in schema(); "expert" items only show in expert mode.
-import { CAMERA_PRESETS, IMAGERY, QUALITY, WIND_LEVELS } from "../config.js";
+import { CAMERA_PRESETS, IMAGERY, PROFILES, QUALITY, WIND_LEVELS } from "../config.js";
 import { onLanguage, t } from "../i18n.js";
 import { settings } from "../state.js";
 import { ICONS } from "./icons.js";
@@ -12,6 +12,11 @@ const vol = () => settings.get("cloudMode") === "volume";
 function schema(ctx) {
   return {
     layers: [
+      { group: "layers.zones" },
+      { k: "zones", type: "toggle" },
+      { k: "zonesOpacity", type: "range", min: 0.2, max: 1, step: 0.05, fmt: pct, show: () => settings.get("zones") },
+      { k: "warnings", type: "toggle" },
+      { type: "hint", text: "zones.hint" },
       { group: "layers.satellite" },
       { k: "imagery2d", type: "select", options: [["off", () => t("imagery.off")], ...IMAGERY.map((i) => [i.key, () => t(`imagery.${i.key}`)])] },
       { k: "imageryOpacity", type: "range", min: 0.1, max: 1, step: 0.05, fmt: pct, show: () => settings.get("imagery2d") !== "off" },
@@ -39,7 +44,7 @@ function schema(ctx) {
     clouds: [
       { k: "cloudMode", type: "seg", options: opt(["off", "relief", "volume"], "clouds") },
       { k: "exaggeration", type: "range", min: 1, max: 30, step: 1, fmt: (v) => `×${v}` },
-      { k: "cloudColor", type: "select", options: opt(["lit", "height", "satellite", "infra"], "color") },
+      { k: "cloudColor", type: "select", options: opt(["zones", "lit", "height", "satellite", "infra"], "color") },
       { k: "parallax", type: "toggle" },
       { k: "reliefAlpha", type: "range", min: 0.2, max: 1, step: 0.02, fmt: (v) => v.toFixed(2), show: () => settings.get("cloudMode") === "relief" },
       { k: "density", type: "range", min: 0.2, max: 3, step: 0.1, fmt: (v) => v.toFixed(1), show: vol, expert: true },
@@ -55,6 +60,10 @@ function schema(ctx) {
       { type: "raw" },
     ],
     view: [
+      { group: "profile.title" },
+      { type: "button", text: "profile.weather", action: () => settings.patch(PROFILES.weather) },
+      { type: "button", text: "profile.natural", action: () => settings.patch(PROFILES.natural) },
+      { k: "startProfile", type: "select", options: opt(["weather", "natural", "last"], "profile") },
       { type: "presets" },
       { k: "lighting", type: "seg", options: opt(["sun", "day"], "lighting") },
       { k: "terrain", type: "select", options: opt(["esri", "terrarium", "none"], "terrain") },
@@ -221,6 +230,7 @@ export class Shell {
   // ---- quick layer bar ------------------------------------------------------------------
   layerDefs() {
     return [
+      { id: "zones", key: "zones" },
       { id: "clouds", on: () => settings.get("cloudMode") !== "off", panel: "clouds",
         toggle: (on) => settings.set("cloudMode", on ? settings.get("lastCloudMode") || "volume" : "off") },
       { id: "satellite", on: () => settings.get("imagery2d") !== "off", panel: "layers",

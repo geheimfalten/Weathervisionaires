@@ -33,6 +33,7 @@ class Settings(BaseModel):
     lightning_enabled: bool = True
     cells_enabled: bool = True
     wind_enabled: bool = True
+    zones_enabled: bool = True      # temperature/event zones (ICON-EU) and DWD warnings
     wind_model: str = "ecmwf_ifs025"
     wind_grid_step: float = 2.0
     wind_refresh_hours: float = 6.0

@@ -79,7 +79,7 @@ def test_openmeteo_batches_and_uv(monkeypatch):
 @pytest.fixture
 def app_with_data(tmp_path):
     settings = Settings(data_dir=tmp_path / "data", radar_enabled=False, lightning_enabled=False,
-                        cells_enabled=False, wind_enabled=False, imagery_layers=[], backfill_hours=10_000,
+                        cells_enabled=False, wind_enabled=False, zones_enabled=False, imagery_layers=[], backfill_hours=10_000,
                         retention_hours=10_000)
     files = {m: make_cth_file(tmp_path, ny=40, nx=60, nominal=f"2026-11-29 13:{m}:00",
                               units=f"seconds since 2026-11-29 13:{m}:00 ") for m in ("00", "10")}

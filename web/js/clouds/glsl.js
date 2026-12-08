@@ -109,6 +109,8 @@ uniform int u_colorMode;
 uniform int u_debug;
 uniform float u_seed;       // progressive-accumulation frame index
 uniform vec2 u_jit;         // sub-pixel jitter in pixels (-0.5..0.5)
+uniform sampler2D u_zone;   // event colours (white = no event)
+uniform vec4 u_zoneDomain;
 uniform float u_skip;       // 1 = accumulation converged: output nothing, history is reused
 in vec2 v_textureCoordinates;
 
@@ -153,6 +155,11 @@ float rainRate(vec2 ll) {
   vec2 st = (ll - u_rainDomain.xy) / (u_rainDomain.zw - u_rainDomain.xy);
   if (any(lessThan(st, vec2(0.0))) || any(greaterThan(st, vec2(1.0)))) return 0.0;
   return exp2(texture(u_rain, st).r * 255.0 / 38.0) - 1.0;
+}
+vec3 zoneColor(vec2 ll) {
+  vec2 st = (ll - u_zoneDomain.xy) / (u_zoneDomain.zw - u_zoneDomain.xy);
+  if (any(lessThan(st, vec2(0.0))) || any(greaterThan(st, vec2(1.0)))) return vec3(1.0);
+  return textureLod(u_zone, st, 0.0).rgb;
 }
 float hg(float c, float g) { float g2 = g * g; return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * c, 1.5); }
 
@@ -226,6 +233,8 @@ void main() {
   vec3 L = vec3(0.0);
   float T = 1.0;
   float invE2 = 1.0 - 1.0 / (u_exag * u_exag);
+  float zoneEvent = -1.0;     // colour mode 4: 0 = plain cloud, 1 = weather event (at the first hit)
+  vec3 zoneCol = vec3(1.0);
   vec3 nrm = vec3(0.0);       // cloud-top normal at the first hit
 
   for (int i = 0; i < 600; i++) {
@@ -248,6 +257,13 @@ void main() {
     if (u_colorMode == 1) albedo = wvHeightRamp(topKm);
     else if (u_colorMode == 3) albedo = wvInfraRamp(topKm);
     else if (u_colorMode == 2 && u_hasColor > 0.5) albedo = mix(texture(u_colA, st).rgb, texture(u_colB, st).rgb, u_mix) * 1.15;
+    if (u_colorMode == 4 && sig > 0.0) {
+      if (zoneEvent < 0.0) {
+        zoneCol = zoneColor(ll);
+        zoneEvent = smoothstep(0.1, 0.4, 1.0 - min(zoneCol.r, min(zoneCol.g, zoneCol.b)));
+      }
+      albedo = mix(vec3(1.0), zoneCol * 1.15, zoneEvent);
+    }
     vec3 rainCol = vec3(0.0);
     if (u_rainOn > 0.5 && f.w > 0.5 && h < f.y && h > -200.0) {
       float rr = rainRate(ll);
@@ -308,7 +324,9 @@ void main() {
       T *= 1.0 - 0.26 * smoothstep(u_threshold, 1.0, fs.z) * smoothstep(0.02, 0.15, muG);
     }
   }
-  out_FragColor = vec4(L, 1.0 - T);
+  // zones mode: plain clouds are a thin veil so temperatures stay readable, event clouds stay solid
+  float keep = u_colorMode == 4 ? mix(0.38, 0.85, max(zoneEvent, 0.0)) : 1.0;
+  out_FragColor = vec4(L * keep, (1.0 - T) * keep);
 }
 `;
 

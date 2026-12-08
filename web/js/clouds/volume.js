@@ -5,7 +5,7 @@ import * as Cesium from "cesium";
 import { copyTexture, destroy, placeholder, renderTexture } from "../gpu.js";
 import { ACCUM_FS, COMPOSITE_FS, MARCH_FS } from "./glsl.js";
 
-const COLOR_MODES = { lit: 0, height: 1, satellite: 2, infra: 3 };
+const COLOR_MODES = { lit: 0, height: 1, satellite: 2, infra: 3, zones: 4 };
 const R = Cesium.Math.toRadians;
 export const MAX_ACCUM = 16;
 let seq = 0;
@@ -27,6 +27,7 @@ export class Volume {
       fieldA: ph, fieldB: ph, colA: ph, colB: ph, rain: ph, mix: 0, exag: 8, density: 1, hTop: 140000,
       threshold: 0.35, noise: 0.6, time: 0, rainOn: 0, hasColor: 0, steps: 96, lightSteps: 0, colorMode: 0, debug: 0,
       domain: new Cesium.Cartesian4(0, 0, 1, 1), rainDomain: new Cesium.Cartesian4(0, 0, 0, 0),
+      zone: ph, zoneDomain: new Cesium.Cartesian4(0, 0, 0, 0),
       seed: 0, jit: new Cesium.Cartesian2(0, 0), skip: 0, w: 1, sharp: 0,
     };
     this._enabled = false;
@@ -47,7 +48,7 @@ export class Volume {
         u_hTop: () => u.hTop, u_threshold: () => u.threshold, u_noise: () => u.noise, u_time: () => u.time,
         u_rainOn: () => u.rainOn, u_hasColor: () => u.hasColor, u_domain: () => u.domain, u_rainDomain: () => u.rainDomain,
         u_steps: () => u.steps, u_lightSteps: () => u.lightSteps, u_colorMode: () => u.colorMode, u_debug: () => u.debug,
-        u_seed: () => u.seed, u_jit: () => u.jit, u_skip: () => u.skip,
+        u_seed: () => u.seed, u_jit: () => u.jit, u_skip: () => u.skip, u_zone: () => u.zone, u_zoneDomain: () => u.zoneDomain,
       },
     });
     const accum = new Cesium.PostProcessStage({
@@ -74,7 +75,7 @@ export class Volume {
   // true while more frames are needed to converge (render-on-demand keeps rendering)
   get accumulating() { return this._enabled && this.n < MAX_ACCUM; }
 
-  update({ fields, colors, rain, rainGrid, grid, s, moving }) {
+  update({ fields, colors, rain, rainGrid, zones, zonesGrid, grid, s, moving }) {
     const u = this.u, scene = this.viewer.scene, cam = scene.camera;
     u.fieldA = fields.texA; u.fieldB = fields.texB; u.mix = fields.current.mix;
     u.colA = colors.texA; u.colB = colors.texB; u.hasColor = colors.current.ready ? 1 : 0;
@@ -82,6 +83,10 @@ export class Volume {
     u.rainOn = s.rainShafts && s.radar && rain && rain.current.ready && rainGrid ? 1 : 0;
     u.rain = rain ? rain.texA : placeholder(scene);
     if (rainGrid) { const e = rainGrid.edges; u.rainDomain = new Cesium.Cartesian4(R(e.west), R(e.south), R(e.east), R(e.north)); }
+    const zonesReady = zones && zones.current.ready && zonesGrid;
+    u.zone = zonesReady ? zones.texA : placeholder(scene);
+    if (zonesReady) { const e = zonesGrid.edges; u.zoneDomain = new Cesium.Cartesian4(R(e.west), R(e.south), R(e.east), R(e.north)); }
+    else u.zoneDomain = new Cesium.Cartesian4(9, 9, 10, 10);   // outside everything: plain clouds
     u.exag = s.exaggeration; u.density = s.density; u.threshold = s.coverThreshold; u.noise = s.noise;
     u.lightSteps = s.lightSteps; u.colorMode = COLOR_MODES[s.cloudColor] ?? 0; u.debug = s.debug;
     const tops = [fields.current.a, fields.current.b].map((f) => (f && f.top_max) || 15300);
@@ -100,7 +105,7 @@ export class Volume {
     const p = cam.positionWC, d = cam.directionWC, up = cam.upWC, l = scene.light.direction || Cesium.Cartesian3.ZERO;
     const key = [p.x.toFixed(1), p.y.toFixed(1), p.z.toFixed(1), d.x.toFixed(5), d.y.toFixed(5), d.z.toFixed(5),
       up.x.toFixed(4), up.y.toFixed(4), l.x.toFixed(4), l.y.toFixed(4), scene.canvas.width, scene.canvas.height,
-      u.fieldA.wvId, u.fieldB.wvId, u.mix.toFixed(4), u.colA.wvId, u.rain.wvId, u.rainOn, u.exag, u.density, u.threshold,
+      u.fieldA.wvId, u.fieldB.wvId, u.mix.toFixed(4), u.colA.wvId, u.rain.wvId, u.rainOn, u.zone.wvId, u.exag, u.density, u.threshold,
       u.noise, u.lightSteps, u.colorMode, u.debug, u.hasColor, s.steps].join("|");
     if (key !== this.key || u.debug) { this.key = key; this.n = 0; } else if (this.n < MAX_ACCUM) this.n++;
     const n = this.n;

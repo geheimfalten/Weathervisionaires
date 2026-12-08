@@ -61,3 +61,11 @@ export const QUALITY = {
 };
 
 export const WIND_LEVELS = ["10m", "850hPa", "700hPa", "500hPa", "300hPa", "250hPa"];
+
+// Display profiles. "weather" is the start profile: false-colour zones, readable at any time of day.
+export const PROFILES = {
+  weather: { zones: true, warnings: true, cloudMode: "volume", cloudColor: "zones", lighting: "day", radar: true, rainShafts: false,
+    lightning: true, cells: true, cellLabels: true, cities: true, wind: false, imagery2d: "off", live: true },
+  natural: { zones: false, warnings: false, cloudMode: "volume", cloudColor: "lit", lighting: "sun", radar: true, rainShafts: true,
+    lightning: true, cells: true, cities: true, wind: false, imagery2d: "off", live: true },
+};

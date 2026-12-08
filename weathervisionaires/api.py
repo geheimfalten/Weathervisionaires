@@ -102,7 +102,7 @@ def build_router(app_state) -> APIRouter:
         path = store().asset_path(product, fid, asset)
         if not m or not path.exists():
             raise HTTPException(404, "not found")
-        volatile = product == "radar" and m.get("forecast")
+        volatile = product == "zones" or (product == "radar" and m.get("forecast"))
         return FileResponse(path, headers={"Cache-Control": "no-cache" if volatile else "public, max-age=3600"})
 
     @r.get("/probe")
@@ -164,6 +164,10 @@ def build_router(app_state) -> APIRouter:
         return Response(a.tobytes(), media_type="application/octet-stream", headers={
             "X-Grid": f"{g.west},{g.north},{g.dlon * dem_proc.POOL},{a.shape[1]},{a.shape[0]}",
             "Cache-Control": "public, max-age=86400"})
+
+    @r.get("/warnings")
+    def warnings():
+        return app_state.poller.warnings if app_state.poller else []
 
     @r.get("/legend/radar")
     def legend_radar():
