@@ -7,11 +7,12 @@ from datetime import datetime, timezone
 
 import numpy as np
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import pipeline
 from .config import VERSION
 from .grid import Grid
+from .process import dem as dem_proc
 from .process import radar as radar_proc
 from .store import time_of
 
@@ -152,6 +153,17 @@ def build_router(app_state) -> APIRouter:
                              "height_m": m["level_height_m"].get(level, 0),
                              "u": np.round(u, 1).tolist(), "v": np.round(v, 1).tolist()},
                             headers={"Cache-Control": "public, max-age=600"})
+
+    @r.get("/ground")
+    def ground():
+        """Highest ground per 0.15 deg cell over Europe (int16 LE metres, north-up) for the wind lines."""
+        dem = app_state.poller.dem.for_grid(dem_proc.WIDE) if app_state.poller else None
+        if dem is None:
+            raise HTTPException(503, "terrain heights unavailable")
+        g, a = dem_proc.WIDE, dem_proc.pooled_max(dem).astype("<i2")
+        return Response(a.tobytes(), media_type="application/octet-stream", headers={
+            "X-Grid": f"{g.west},{g.north},{g.dlon * dem_proc.POOL},{a.shape[1]},{a.shape[0]}",
+            "Cache-Control": "public, max-age=86400"})
 
     @r.get("/legend/radar")
     def legend_radar():

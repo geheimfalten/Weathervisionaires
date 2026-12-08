@@ -14,6 +14,7 @@ import numpy as np
 from . import pipeline
 from .config import Settings
 from .decode import konrad3d, odim
+from .process import cloudbase
 from .process import lightning as lightning_proc
 from .process.dem import DemCache
 from .process import radar as radar_proc
@@ -108,7 +109,7 @@ class Poller:
         for product in self.s.cloud_products:
             refs = dwd.cth_files(html, product)
             since = utcnow() - timedelta(hours=self.s.backfill_hours)
-            todo = [r for r in refs if r.time >= since and not self.store.has(product, fid_of(r.time))]
+            todo = [r for r in refs if r.time >= since and not self._current(product, fid_of(r.time))]
             sat_lon = dwd.CTH_PRODUCTS[product][1]
             for ref in sorted(todo, key=lambda r: r.time, reverse=True)[: self.s.frames_per_cycle]:
                 raw = self.http.get(ref.url, timeout=120).content
@@ -121,6 +122,11 @@ class Poller:
             if len(todo) > self.s.frames_per_cycle:
                 self.wake()  # more backlog: run again soon
         return {"processed": done}
+
+    def _current(self, product: str, fid: str) -> bool:
+        """Frame exists and was made with the current cloud model (older ones are reprocessed)."""
+        m = self.store.meta(product, fid)
+        return bool(m) and m.get("base_model") == cloudbase.MODEL
 
     def radar_for(self, grid, when: datetime):
         """Radar analysis within 6 min of `when`, resampled onto `grid` (None if there is none yet)."""

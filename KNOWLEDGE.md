@@ -118,7 +118,13 @@ These are the facts, decisions and pitfalls someone (human or AI) needs before c
 - **Exaggeration:** one factor drives `scene.verticalExaggeration` (terrain) and all our heights (clouds, cells, lightning, wind, city labels).
 - **No double clouds:** in 3D modes the ground shows a cloud-free base map. The satellite image only colours the clouds.
 
+- **Cloud lighting:** day/night depends on the sun height with full daylight from about 13° (German winter noon is only ~15°), plus a multiple-scattering term and a night floor. Form shading uses the cloud-top gradient as if exaggerated at least 8x, otherwise clouds look flat at 1x. The march also darkens the ground (cloud shadow) and rounds cloud rims.
+- **Wind lines** sit at max(level height, highest ground in the 3x3 neighbourhood + 300 m), from `/api/ground` (first call builds a Europe-wide DEM, ~1 min). Fixed heights put 10 m and 850 hPa lines inside the terrain.
+- **Clouds above terrain (base model v3):** measured tops are almost never below ground (<= 0.1 %), so CTH behaves like height above sea level. Tops are kept >= surrounding peaks + 500 m, because the coarse DEM smooths peaks. Cached frames from an older base model are reprocessed.
+
 ## 5. Operational notes
+
+- **HTTP sessions:** `requests.Session` is not thread-safe; `net.ThreadSession` gives every poller thread its own. A shared one caused broken TLS reads.
 
 - Each poller task runs in its own thread (`poller.py: tasks()`). A slow source (EUMETView imagery took minutes as PNG) never blocks the others. `/api/health` shows per-task status and errors.
 - **Windows:**
@@ -140,16 +146,15 @@ These are the facts, decisions and pitfalls someone (human or AI) needs before c
 
 ## 6. Testing
 
-- `python -m pytest`: 43 offline tests with synthetic NetCDF/HDF5/XML/PNG and fake HTTP sessions (including cities, DEM, radar-on-grid, base v2).
+- `python -m pytest`: 45 offline tests with synthetic NetCDF/HDF5/XML/PNG and fake HTTP sessions (including cities, DEM, radar-on-grid, base v2).
 - `python -m pytest -m live`: real DWD and EUMETView servers.
-- `/selftest.html`: 10 browser tests (terrarium decoding, frame bracketing, wind hour bracket, timeline lanes, label overlap, city file).
+- `/selftest.html`: 11 browser tests (terrarium decoding, frame bracketing, wind hour bracket, timeline lanes, label overlap, city file).
 - **Debug handle:** `window.__wv` (`ready`, `errors`, `viewer.errors`, `fields`, `volume` (`.n` accumulation), `cities.visibleLabels()`, `shell`, `probes`, `hud`, `measureFps(ms)`, `gl`). `?test=1` keeps the drawing buffer for screenshots and skips the first-run hints.
 
 ## 7. Open ends / ideas
 
 See `docs/ROADMAP.md` for the full list. Most important:
 - Run the raw L1C job once with real credentials and check satpy output orientation, and the bias against DWD heights.
-- CTH datum (MSL vs AGL): check low stratus against the Alps.
 - Measure FPS and GPU ms in a visible window. Next performance candidates: precomputed sun-shadow texture, temporal reprojection while moving.
 - 3D radar volume from `radar/sites/sweep_vol_z` (17 sites, ODIM): deferred by the user until the core is stable.
 - MTG-I2 rapid scan (2.5 min over Europe), once operational.

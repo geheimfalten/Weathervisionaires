@@ -35,12 +35,14 @@ uniform float u_exag;
 out vec2 v_st;
 out vec3 v_posEC;
 out float v_topKm;
+out vec3 v_upEC;
 void main() {
   vec4 p = czm_computePosition();
   float top = mix(texture(u_fieldA, st).r, texture(u_fieldB, st).r, u_mix) * 15300.0;
   p.xyz += normal * (top * u_exag + 40.0);
   v_st = st;
   v_topKm = top / 1000.0;
+  v_upEC = czm_normal * normal;
   v_posEC = (czm_modelViewRelativeToEye * p).xyz;
   gl_Position = czm_modelViewProjectionRelativeToEye * p;
 }
@@ -50,6 +52,8 @@ export const RELIEF_FS = COMMON + /* glsl */ `
 in vec2 v_st;
 in vec3 v_posEC;
 in float v_topKm;
+in vec3 v_upEC;
+uniform float u_exag;
 uniform sampler2D u_fieldA;
 uniform sampler2D u_fieldB;
 uniform sampler2D u_colA;
@@ -64,7 +68,10 @@ void main() {
   if (f.g < u_threshold) discard;
   vec3 n = normalize(cross(dFdx(v_posEC), dFdy(v_posEC)));
   if (dot(n, v_posEC) > 0.0) n = -n;
-  float lam = 0.38 + 0.62 * max(dot(n, czm_lightDirectionEC), 0.0);
+  // brightness from the sun height, form from the slope; slopes are boosted at low exaggeration
+  float mu = dot(normalize(v_upEC), czm_lightDirectionEC);
+  float form = (dot(n, czm_lightDirectionEC) - mu) * clamp(8.0 / u_exag, 1.0, 8.0);
+  float lam = mix(0.34, 0.92, smoothstep(-0.12, 0.22, mu)) * clamp(1.0 + form, 0.5, 1.25);
   float topKm = f.r * WV_SCALE / 1000.0;
   vec3 col = vec3(0.96);
   if (u_colorMode == 1) col = wvHeightRamp(topKm);
@@ -149,8 +156,27 @@ float rainRate(vec2 ll) {
 }
 float hg(float c, float g) { float g2 = g * g; return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * c, 1.5); }
 
+// Outward normal of the cloud-top surface. Slopes are shaded as if exaggerated at least 8x, so clouds
+// keep visible form at 1x, where the real slopes are almost flat.
+vec3 cloudNormal(vec3 up, vec2 ll, vec2 st) {
+  vec2 tx = 2.0 / vec2(textureSize(u_fieldA, 0));
+  vec2 span = 2.0 * tx * (u_domain.zw - u_domain.xy) * A_WGS;
+  span.x *= max(cos(ll.y), 0.1);
+  vec4 hA = vec4(textureLod(u_fieldA, st + vec2(tx.x, 0.0), 0.0).r, textureLod(u_fieldA, st - vec2(tx.x, 0.0), 0.0).r,
+                 textureLod(u_fieldA, st + vec2(0.0, tx.y), 0.0).r, textureLod(u_fieldA, st - vec2(0.0, tx.y), 0.0).r);
+  vec4 hB = vec4(textureLod(u_fieldB, st + vec2(tx.x, 0.0), 0.0).r, textureLod(u_fieldB, st - vec2(tx.x, 0.0), 0.0).r,
+                 textureLod(u_fieldB, st + vec2(0.0, tx.y), 0.0).r, textureLod(u_fieldB, st - vec2(0.0, tx.y), 0.0).r);
+  vec4 hh = mix(hA, hB, u_mix) * WV_SCALE;
+  vec2 g = vec2(hh.x - hh.y, hh.z - hh.w) / span * max(u_exag, 8.0);
+  vec3 east = normalize(vec3(-up.y, up.x, 0.0)), north = cross(up, east);
+  return normalize(up - east * g.x - north * g.y);
+}
+
 float cloudSigma(vec3 p, float h, vec4 f) {
   if (f.w < 0.5 || f.z < u_threshold || h < f.y || h > f.x) return 0.0;
+  // round the rim: the top sinks toward the base where cover runs out (no cookie-cutter edges)
+  f.x = mix(f.y + 0.3 * (f.x - f.y), f.x, smoothstep(u_threshold, 1.0, f.z));
+  if (h > f.x) return 0.0;
   float hf = (h - f.y) / max(f.x - f.y, 150.0);
   float prof = smoothstep(0.0, 0.12, hf) * (1.0 - smoothstep(0.75, 1.0, hf));
   float cov = smoothstep(u_threshold, min(u_threshold + 0.35, 1.0), f.z);
@@ -196,10 +222,11 @@ void main() {
   float t = t0 + dt * jitter;
   vec3 sun = czm_lightDirectionWC;
   float cs = dot(rd, sun);
-  float ph = mix(hg(cs, 0.6), hg(cs, -0.25), 0.35) * 0.55;
+  float silver = min(0.02 * hg(cs, 0.6), 0.22);      // bright rim when looking toward the sun
   vec3 L = vec3(0.0);
   float T = 1.0;
   float invE2 = 1.0 - 1.0 / (u_exag * u_exag);
+  vec3 nrm = vec3(0.0);       // cloud-top normal at the first hit
 
   for (int i = 0; i < 600; i++) {
     if (i >= u_steps * 2 || T < 0.01 || t > t1) break;
@@ -248,12 +275,16 @@ void main() {
         }
         Ts = exp(-od * 1.5);
       } else {
-        Ts = exp(-sig * max(f.x - h, 0.0) / max(mu, 0.08));   // column shadow toward the light
+        Ts = exp(-sig * max(f.x - h, 0.0) / max(mu, 0.35));   // column shadow toward the light
       }
-      Ts *= smoothstep(-0.06, 0.12, mu);
-      float powder = 1.0 - exp(-sig * 900.0);
-      vec3 S = czm_lightColor * Ts * ph * (0.5 + 0.5 * powder) * 2.2
-             + vec3(0.32, 0.37, 0.45) * (0.18 + 0.82 * max(mu, 0.0)) * (0.6 + 0.4 * (h - f.y) / max(f.x - f.y, 1.0));
+      if (nrm == vec3(0.0)) nrm = cloudNormal(up, ll, st);
+      float day = smoothstep(-0.12, 0.22, mu);                    // low winter sun is still full daylight
+      vec3 sunCol = mix(vec3(1.0, 0.74, 0.54), vec3(1.0), smoothstep(0.0, 0.3, mu));
+      float form = clamp(1.0 + 1.1 * (dot(nrm, sun) - mu), 0.5, 1.3);
+      float ms = 0.55 * Ts + 0.45 * pow(max(Ts, 1e-6), 0.15);     // multiple scattering keeps cloud bodies bright
+      float hf = clamp((h - f.y) / max(f.x - f.y, 1.0), 0.0, 1.0);
+      vec3 S = sunCol * day * (0.92 * ms * form + silver * Ts)
+             + mix(vec3(0.26, 0.30, 0.38), vec3(0.22, 0.25, 0.30), day) * (0.75 + 0.25 * hf) * mix(1.0, form, 0.5);
       float Tr = exp(-sig * ds);
       vec3 col = S * albedo;
       if (rainCol.r > 0.0) col = mix(col, rainCol / max(sig, 1e-9), clamp(rainCol.r / max(sig, 1e-9), 0.0, 1.0));
@@ -265,6 +296,17 @@ void main() {
     float next = near ? dt0 * 0.5 : dt0 * 1.6;
     t += next;
     dt = next;   // segment length represented by the next sample
+  }
+  // cloud shadow on the ground: detaches the clouds visually from the terrain, above all at 1x
+  float muG = dot(normalize(ro + rd * min(tScene, 1e8)), sun);
+  if (raw < 1.0 && T > 0.02 && muG > 0.02) {
+    vec3 g = ro + rd * tScene;
+    vec2 sg;
+    vec4 f0 = field(lonLat(g), sg);
+    if (f0.w > 0.5) {
+      vec4 fs = field(lonLat(g + sun * max(f0.y, 800.0) * u_exag / max(muG, 0.45)), sg);
+      T *= 1.0 - 0.26 * smoothstep(u_threshold, 1.0, fs.z) * smoothstep(0.02, 0.15, muG);
+    }
   }
   out_FragColor = vec4(L, 1.0 - T);
 }

@@ -10,6 +10,7 @@ import io
 import logging
 import math
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -40,9 +41,10 @@ def build(grid: Grid, fetch, z: int = 6) -> np.ndarray:
     x1, y1 = lonlat_to_tile(grid.east, grid.south, z)
     tx0, ty0, tx1, ty1 = int(x0), int(y0), int(x1), int(y1)
     mosaic = np.zeros(((ty1 - ty0 + 1) * 256, (tx1 - tx0 + 1) * 256), np.float32)
-    for ty in range(ty0, ty1 + 1):
-        for tx in range(tx0, tx1 + 1):
-            png = fetch(TILE_URL.format(z=z, x=tx, y=ty))
+    tiles = [(tx, ty) for ty in range(ty0, ty1 + 1) for tx in range(tx0, tx1 + 1)]
+    with ThreadPoolExecutor(8) as pool:
+        pngs = pool.map(lambda t: fetch(TILE_URL.format(z=z, x=t[0], y=t[1])), tiles)
+        for (tx, ty), png in zip(tiles, pngs):
             rgb = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
             mosaic[(ty - ty0) * 256:(ty - ty0 + 1) * 256, (tx - tx0) * 256:(tx - tx0 + 1) * 256] = decode_terrarium(rgb)
     lat, lon = grid.mesh()
@@ -53,6 +55,15 @@ def build(grid: Grid, fetch, z: int = 6) -> np.ndarray:
         py = np.clip(int((ys[0] - ty0) * 256), 0, mosaic.shape[0] - 1)
         out[r] = mosaic[py, px]
     return out
+
+
+WIDE = Grid(west=-30.0, south=30.0, east=45.0, north=72.0, nx=2500, ny=1400)
+POOL = 5
+
+
+def pooled_max(dem: np.ndarray, k: int = POOL) -> np.ndarray:
+    ny, nx = dem.shape[0] // k, dem.shape[1] // k
+    return dem[:ny * k, :nx * k].reshape(ny, k, nx, k).max(axis=(1, 3))
 
 
 class DemCache:

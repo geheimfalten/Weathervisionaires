@@ -108,6 +108,7 @@ Lets the app process the original EUMETSAT measurements itself: 3D clouds for al
    EUMETSAT_CONSUMER_SECRET=your-secret
    ```
    Keep this file private; never share or upload it.
+   On Windows you can instead run `powershell -ExecutionPolicy Bypass -File tools\set_eumetsat_key.ps1` and paste both values (hidden input).
 3. Install the extra packages (a few hundred MB):
    - Windows: `.\.venv\Scripts\python -m pip install -r requirements-raw.txt`
    - macOS/Linux: `.venv/bin/python -m pip install -r requirements-raw.txt`

@@ -43,7 +43,10 @@
   check("label boxes overlap test", boxesOverlap({ x: 0, y: 0, w: 10, h: 10 }, { x: 5, y: 5, w: 10, h: 10 })
     && !boxesOverlap({ x: 0, y: 0, w: 10, h: 10 }, { x: 11, y: 0, w: 5, h: 5 }));
 
-  const { hourBracket } = await import("./js/layers/wind.js");
+  const { hourBracket, groundSampler, lineHeights } = await import("./js/layers/wind.js");
+  const gs = groundSampler({ west: 0, north: 10, step: 1, nx: 10, ny: 10, data: Int16Array.from({ length: 100 }, (_, i) => (i === 55 ? 3000 : 0)) });
+  const lh = lineHeights([0.5, 4.5, 2.5, 4.5, 4.5, 4.5, 6.5, 4.5, 8.5, 4.5], 150, gs);
+  check("wind lines stay above ground and level", lh.every(([x, y, h]) => h >= gs(x, y) + 300 && h >= 150) && lh.some((p) => p[2] >= 3300));
   const hb = hourBracket(["2026-11-29T12:00Z", "2026-11-29T13:00Z"], Date.parse("2026-11-29T12:30Z"));
   check("wind hour interpolation bracket", hb.i0 === 0 && hb.i1 === 1 && Math.abs(hb.f - 0.5) < 1e-9);
 

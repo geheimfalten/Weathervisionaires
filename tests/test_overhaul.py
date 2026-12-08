@@ -85,7 +85,7 @@ def test_cloud_base_respects_ground_and_rain():
     ground = np.zeros((10, 10), np.float32)
     ground[:, 5:] = 1800.0                                       # mountains under the right half
     base = cloudbase.estimate_base(top, cloudy, ground=ground)
-    assert (base[:, 5:] >= 1900 - 1e-3).all() and (base[:, :5] < 1900).all()
+    assert (base[:, 5:] >= 1900 - 1e-3).all() and (base[:, :4] < 1900).all()
     rain = np.zeros_like(top)
     tall = np.full((10, 10), 6000.0, np.float32)
     rain[0] = 3.0
@@ -97,3 +97,23 @@ def test_npz_fast_round_trip():
     a = np.arange(12, dtype=np.uint16).reshape(3, 4)
     with np.load(io.BytesIO(npz_fast(a=a, b=a.astype(np.int8)))) as z:
         assert (z["a"] == a).all() and z["b"].dtype == np.int8
+
+
+def test_clouds_are_lifted_above_surrounding_peaks():
+    top = np.full((10, 10), 1500.0, np.float32)
+    cloudy = np.ones((10, 10), bool)
+    cloudy[0] = False
+    ground = np.zeros((10, 10), np.float32)
+    ground[5, 5] = 2900.0
+    t = cloudbase.lift_above_ground(top, cloudy, ground)
+    assert (t[4:7, 4:7] >= 3400).all() and t[9, 9] == 1500 and (t[0] == 1500).all()
+    base = cloudbase.estimate_base(t, cloudy, ground=ground)
+    assert (base[4:7, 4:7] >= 3050 - 1e-3).all() and (base[cloudy] <= t[cloudy] - 150 + 1e-3).all()
+    assert cloudbase.lift_above_ground(top, cloudy, None) is top
+
+
+def test_pooled_max_keeps_peaks():
+    d = np.zeros((10, 15), np.float32)
+    d[7, 12] = 4000
+    p = dem.pooled_max(d, 5)
+    assert p.shape == (2, 3) and p[1, 2] == 4000 and p.sum() == 4000

@@ -36,8 +36,10 @@ def process_cloud_file(store: Store, product: str, raw: bytes, url: str, sat_lon
     ground = _safe(ground_fn, obs.grid)
     precip = _safe(precip_fn, obs.grid, obs.obs_time)
     top, cloudy, q = qc.clean(obs.top, obs.cloudy, obs.valid)
+    top = cloudbase.lift_above_ground(top, cloudy, ground)
     base = cloudbase.estimate_base(top, cloudy, precip=precip, ground=ground)
     top_p, cloudy_p, src_index, pstats = parallax.apply(top, cloudy, obs.grid, sat_lon)
+    top_p = cloudbase.lift_above_ground(top_p, cloudy_p, ground)
     base_p = cloudbase.estimate_base(top_p, cloudy_p, precip=precip, ground=ground)
     inputs = [n for n, v in (("dem", ground), ("radar", precip)) if v is not None]
     return save_cloud_frame(store, product, obs.grid, obs.nominal_time, obs.obs_time, top, base, cloudy,

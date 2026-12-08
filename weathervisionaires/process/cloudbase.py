@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 from scipy import ndimage
 
-MODEL = "heuristic-v2"  # v2: uses ground height (DEM) and radar precipitation when available
+MODEL = "heuristic-v3"  # v2: ground height (DEM) + radar; v3: whole cloud lifted above surrounding peaks
 
 
 def _smooth(x: np.ndarray, lo: float, hi: float) -> np.ndarray:
@@ -26,6 +26,18 @@ def local_std(top: np.ndarray, cloudy: np.ndarray, size: int = 5) -> np.ndarray:
         mean = np.where(n > 0, m1 / n, 0)
         var = np.where(n > 0, m2 / n - mean * mean, 0)
     return np.sqrt(np.maximum(var, 0)).astype(np.float32)
+
+
+def surrounding_ground(ground: np.ndarray) -> np.ndarray:
+    """Highest ground in the 3x3 neighbourhood: the coarse DEM smooths peaks away."""
+    return ndimage.maximum_filter(np.nan_to_num(ground), size=3)
+
+
+def lift_above_ground(top: np.ndarray, cloudy: np.ndarray, ground: np.ndarray | None) -> np.ndarray:
+    """A cloud the satellite sees from above cannot be inside the mountain: keep tops >= peaks + 500 m."""
+    if ground is None:
+        return top
+    return np.where(cloudy, np.maximum(top, surrounding_ground(ground) + 500), top).astype(np.float32)
 
 
 def estimate_base(top: np.ndarray, cloudy: np.ndarray, precip: np.ndarray | None = None,
@@ -47,7 +59,7 @@ def estimate_base(top: np.ndarray, cloudy: np.ndarray, precip: np.ndarray | None
     if precip is not None:
         raining = (np.nan_to_num(precip) > 0.2) & (t >= 3000)
         base = np.where(raining, np.minimum(base, 800), base)
-    floor = 0.0 if ground is None else np.nan_to_num(ground) + 100
+    floor = 0.0 if ground is None else surrounding_ground(ground) + 150
     base = np.maximum(base, floor)
     base = np.minimum(base, t - 150)
     base = np.maximum(base, 0)
